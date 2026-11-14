@@ -1,0 +1,416 @@
+-- ======================================================================
+-- Ellion's TraderCustomizer: engine hook layer. Wraps trade_manager.update, detects restocks,
+-- runs the stock poll and the trade-open fallback, and fires the trader-update listeners.
+-- Part of Ellion's TraderCustomizer. Installed by trader_customizer.script on_game_start.
+-- ======================================================================
+
+local RETRY_INTERVAL = 2
+local STAGGER_INTERVAL = 4
+local MAX_TRIES = 5
+
+-- ----------------------------------------------------------------------
+-- Pending state: trader id -> GUI_on_show handler waiting for trade open
+-- ----------------------------------------------------------------------
+local pending = {}
+
+-- ----------------------------------------------------------------------
+-- Customized traders: ids trimmed at least once (saved with the game), and the first-trade fallback switch
+-- ----------------------------------------------------------------------
+local CUSTOMIZED_IDS_SAVE_KEY = "trader_customizer_customized_ids"
+local LEGACY_SAVE_FLAG_KEY = "trader_customizer_customized_legacy"
+-- keys written by the other TraderCustomizer modules' on_save_state; any of them in m_data means the save predates CUSTOMIZED_IDS_SAVE_KEY
+local OTHER_MODULE_SAVE_KEYS = { "trader_customizer_events", "trader_customizer_depletion", "trader_customizer_alife" }
+local customized_trader_ids = {}
+local first_trade_fallback_enabled = true
+local legacy_save_loaded = false
+-- session only, not saved: traders whose trim reported not_trader, so the first-trade fallback does not retry them
+local not_trader_ids_this_session = {}
+local first_trade_installed = false
+
+--- Records that a trader has been trimmed at least once, so the first-trade fallback skips it.
+---@param trader_id integer Game object id
+---@return nil
+local function mark_customized(trader_id)
+	customized_trader_ids[trader_id] = true
+end
+
+-- from_timer: set when called from the poll timer itself, which must not remove its own event
+--- Removes a trader's pending trade-open handler and, unless called from the timer, its poll event.
+---@param id integer Game object id
+---@param from_timer boolean|nil True when called from the poll timer itself
+---@return nil
+local function clear_pending(id, from_timer)
+	if pending[id] then
+		UnregisterScriptCallback("GUI_on_show", pending[id])
+		pending[id] = nil
+	end
+	if not from_timer then
+		RemoveTimeEvent("trader_customizer" .. id, "trader_customizer" .. id)
+	end
+end
+
+-- ----------------------------------------------------------------------
+-- Restock hook: runs once per restock (called by the trade_manager.update wrapper below)
+-- ----------------------------------------------------------------------
+local last_restock_clock = 0
+local next_slot_clock = 0
+
+--- Trims a trader while its trade window is open, marks it customized, and refreshes the trade window.
+--- Shared by the restock fallback and the first-trade fallback.
+---@param id integer Game object id of the trader
+---@param success_format string Log format for a successful trim, takes the trader label as its %s
+---@return string outcome "trimmed", "not_trader" or "failed"
+local function trim_on_trade_open(id, success_format)
+	local succeeded, trader_object, reason = trader_customizer.trim_now(id)
+	if succeeded then
+		trader_customizer_utils.log_line(success_format, trader_customizer_utils.trader_label(id, trader_object))
+		mark_customized(id)
+		clear_pending(id)
+		-- returns true to remove the event after one UI refresh
+		CreateTimeEvent(
+			"trader_customizer" .. id .. "_ui",
+			"trader_customizer" .. id .. "_ui",
+			0,
+			function()
+				if ui_inventory.GUI then
+					ui_inventory.GUI:UpdateInfo(true)
+					ui_inventory.GUI:TMode_ResetInventories(true)
+				end
+				return true
+			end
+		)
+		return "trimmed"
+	elseif reason == "not_trader" then
+		clear_pending(id)
+		trader_customizer.trace("%s is not a trader, skipping", trader_customizer_utils.trader_label(id, trader_object))
+		return "not_trader"
+	end
+	trader_customizer_utils.log_line(
+		"~ [TraderCustomizer] %s trim on trade open failed (%s); will retry next trade open",
+		trader_customizer_utils.trader_label(id, trader_object),
+		tostring(reason)
+	)
+	return "failed"
+end
+
+--- Handles one restock: arms the trade-open fallback and starts the stock poll.
+---@param npc game_object Trader that was restocked
+---@return nil
+local function on_restock(npc)
+	local id = npc:id()
+	clear_pending(id)
+
+	-- trade-open fallback: collect + trim immediately, then refresh the UI
+	local function on_trade_open(window_name, _)
+		if window_name == "UIInventory" then
+			local gui = ui_inventory.GUI
+			if gui and gui.mode == "trade" and gui.npc_id == id then
+				trim_on_trade_open(id, "[TraderCustomizer] customized %s on trade open (fallback)")
+			end
+		end
+	end
+	RegisterScriptCallback("GUI_on_show", on_trade_open)
+	pending[id] = on_trade_open
+
+	-- items spawn into the trader asynchronously after a restock, so poll until the item count stops changing
+	local tries, last_count = 0, nil
+	local now_seconds = time_global() * 0.001
+	if now_seconds < last_restock_clock then
+		next_slot_clock = 0
+	end
+	last_restock_clock = now_seconds
+	local slot_start = math.max(now_seconds, next_slot_clock)
+	next_slot_clock = slot_start + STAGGER_INTERVAL
+	local stagger = RETRY_INTERVAL + (slot_start - now_seconds)
+	-- poll timer body: returns true to remove the event, false to keep polling
+	CreateTimeEvent("trader_customizer" .. id, "trader_customizer" .. id, stagger, function()
+		tries = tries + 1
+		local stock_snapshot, trader_object, reason = trader_customizer.snapshot_trader(id)
+		if not stock_snapshot and reason == nil then
+			-- snapshot_trader should never return nil without a reason; treat it as a collection error and retry
+			trader_customizer_utils.log_line(
+				"~ [TraderCustomizer] %s snapshot was %s with no reason; treating as error",
+				trader_customizer_utils.trader_label(id, trader_object),
+				type(stock_snapshot)
+			)
+			reason = "error"
+		end
+		if reason == "not_trader" then
+			clear_pending(id, true)
+			trader_customizer.trace("%s is not a trader, skipping", trader_customizer_utils.trader_label(id, trader_object))
+			return true
+		elseif reason == "missing" then
+			trader_customizer_utils.log_line(
+				"~ [TraderCustomizer] %s not online/alive after restock; will trim when trade is opened",
+				trader_customizer_utils.trader_label(id, nil)
+			)
+			return true
+		elseif reason == "not_ready" or reason == "error" then
+			if tries < MAX_TRIES then
+				ResetTimeEvent("trader_customizer" .. id, "trader_customizer" .. id, RETRY_INTERVAL)
+				return false
+			end
+			trader_customizer_utils.log_line(
+				"~ [TraderCustomizer] %s still %s after %d tries; will trim when trade is opened",
+				trader_customizer_utils.trader_label(id, trader_object),
+				reason,
+				tries
+			)
+			return true
+		end
+
+		-- live valid trader
+		trader_customizer.trace(
+			"%s try %d/%d: %d items",
+			trader_customizer_utils.trader_label(id, trader_object),
+			tries,
+			MAX_TRIES,
+			stock_snapshot.total
+		)
+		local stable = last_count ~= nil and stock_snapshot.total == last_count
+		if stable or tries >= MAX_TRIES then
+			local label = trader_customizer_utils.trader_label(id, trader_object)
+			if not stable then
+				trader_customizer_utils.log_line(
+					"~ [TraderCustomizer] %s stock still changing after %d tries; trimming anyway",
+					label,
+					tries
+				)
+			end
+			local succeeded, error_message = pcall(trader_customizer.trim_snapshot, stock_snapshot, label)
+			if succeeded then
+				mark_customized(id)
+				clear_pending(id, true)
+			else
+				trader_customizer_utils.log_line(
+					"! [TraderCustomizer] trim failed for %s after restock: %s; will trim when trade is opened",
+					label,
+					tostring(error_message)
+				)
+			end
+			return true
+		end
+
+		last_count = stock_snapshot.total
+		ResetTimeEvent("trader_customizer" .. id, "trader_customizer" .. id, RETRY_INTERVAL)
+		return false
+	end)
+end
+
+-- Runs after the original and passes its return values through unchanged.
+-- Our part is pcall-guarded so an error here can never break trade_manager.update.
+-- Restock timing maths ported from Arrival (artifax): restocked = not (reup_time and diffSec < restock_time * 3600).
+--- Runs the restock check and the trader-update listeners after the original trade_manager.update, and passes its results through.
+---@param pre_update_state table|nil State read before the update
+---@param force_refresh boolean|nil Passed through from trade_manager.update
+---@param ... any Return values of the original trade_manager.update
+---@return any ... Original return values, unchanged
+local function after_update(pre_update_state, force_refresh, ...)
+	if pre_update_state then
+		local succeeded, restocked = pcall(function()
+			local restock_time = force_refresh and 0 or (game_difficulties.get_eco_factor("restock") or 24)
+			local reup_time = pre_update_state.reup_time
+			return not (reup_time and game.get_game_time():diffSec(trader_customizer_utils.t2c(reup_time)) < (restock_time * 3600))
+		end)
+		if not succeeded then
+			trader_customizer_utils.log_line("! [TraderCustomizer] restock check failed: %s", tostring(restocked))
+			restocked = false
+		end
+		local restock_hook_called = false
+		if restocked == true and trader_customizer.get_settings().enable then
+			restock_hook_called = true
+			local hook_succeeded, error_message = pcall(on_restock, pre_update_state.npc)
+			if not hook_succeeded then
+				trader_customizer_utils.log_line("! [TraderCustomizer] restock hook failed: %s", tostring(error_message))
+			end
+		end
+		trader_customizer.trace(
+			"after update %s, section %s: reup_time nil %s, restocked %s, on_restock called %s",
+			trader_customizer_utils.trader_label(pre_update_state.trader_id, nil),
+			tostring(pre_update_state.trader_section),
+			tostring(pre_update_state.reup_time == nil),
+			tostring(restocked == true),
+			tostring(restock_hook_called)
+		)
+		local listeners_succeeded, listeners_error = pcall(function()
+			local read_succeeded, profile_value = pcall(trade_manager.get_trade_profile, pre_update_state.trader_id, "resupply_time")
+			if not read_succeeded then
+				trader_customizer_utils.log_line(
+					"~ [TraderCustomizer] resupply time read failed for id %s: %s",
+					tostring(pre_update_state.trader_id),
+					tostring(profile_value)
+				)
+			end
+			local trader_update = {
+				trader_id = pre_update_state.trader_id,
+				trader_section = pre_update_state.trader_section,
+				trader_name = pre_update_state.trader_name,
+				restocked = restocked == true,
+				resupply_time = read_succeeded and trader_customizer_utils.copy_resupply_time(profile_value) or nil,
+				force_refresh = force_refresh == true,
+			}
+			for _, trader_update_listener in ipairs(trader_customizer.on_trader_update_listeners) do
+				local listener_succeeded, listener_error = pcall(trader_update_listener, trader_update)
+				if not listener_succeeded then
+					trader_customizer_utils.log_line("! [TraderCustomizer] trader-update listener failed: %s", tostring(listener_error))
+				end
+			end
+		end)
+		if not listeners_succeeded then
+			trader_customizer_utils.log_line("! [TraderCustomizer] trader-update listeners failed: %s", tostring(listeners_error))
+		end
+	end
+	return ...
+end
+
+--- Saves the ids of traders already customized, and the legacy flag when this save came from an older version.
+---@param save_data table Save data table (m_data)
+---@return nil
+local function on_save_state(save_data)
+	local saved_trader_ids = {}
+	for trader_id in pairs(customized_trader_ids) do
+		saved_trader_ids[#saved_trader_ids + 1] = trader_id
+	end
+	save_data[CUSTOMIZED_IDS_SAVE_KEY] = saved_trader_ids
+	save_data[LEGACY_SAVE_FLAG_KEY] = legacy_save_loaded
+end
+
+--- Restores the customized trader ids. A save without this key but with keys from the other modules predates tracking,
+--- so the first-trade fallback stays off for that save. Non-number entries are dropped.
+---@param save_data table Save data table (m_data)
+---@return nil
+local function on_load_state(save_data)
+	customized_trader_ids = {}
+	not_trader_ids_this_session = {}
+	local saved_trader_ids = save_data[CUSTOMIZED_IDS_SAVE_KEY]
+	if type(saved_trader_ids) == "table" then
+		for _, trader_id in ipairs(saved_trader_ids) do
+			if type(trader_id) == "number" then
+				customized_trader_ids[trader_id] = true
+			end
+		end
+		legacy_save_loaded = save_data[LEGACY_SAVE_FLAG_KEY] == true
+	else
+		legacy_save_loaded = false
+		for _, other_module_key in ipairs(OTHER_MODULE_SAVE_KEYS) do
+			if save_data[other_module_key] ~= nil then
+				legacy_save_loaded = true
+				break
+			end
+		end
+		if legacy_save_loaded then
+			trader_customizer_utils.log_line(
+				"~ [TraderCustomizer] older save without trader tracking; first-trade fallback is off for this save"
+			)
+		end
+	end
+	first_trade_fallback_enabled = not legacy_save_loaded
+end
+
+--- GUI_on_show handler: trims a trader the first time trade is opened with it, when no restock was seen for it.
+---@param window_name string Name of the window being shown
+---@param _ any Unused second argument of GUI_on_show
+---@return nil
+local function on_first_trade_show(window_name, _)
+	if window_name ~= "UIInventory" then
+		return
+	end
+	local succeeded, error_message = pcall(function()
+		local gui = ui_inventory.GUI
+		if not (gui and gui.mode == "trade" and gui.npc_id) then
+			return
+		end
+		local trader_id = gui.npc_id
+		if not (trader_customizer.get_settings().enable and first_trade_fallback_enabled) then
+			return
+		end
+		if customized_trader_ids[trader_id] or pending[trader_id] or not_trader_ids_this_session[trader_id] then
+			return
+		end
+		local outcome = trim_on_trade_open(
+			trader_id,
+			"~ [TraderCustomizer] %s was never seen restocking; customized on first trade"
+		)
+		if outcome == "not_trader" then
+			not_trader_ids_this_session[trader_id] = true
+		end
+	end)
+	if not succeeded then
+		trader_customizer_utils.log_line("! [TraderCustomizer] first-trade fallback failed: %s", tostring(error_message))
+	end
+end
+
+--- Registers the save/load callbacks and the first-trade GUI_on_show handler, once. Called from install_restock_hook.
+---@return nil
+local function install_first_trade_fallback()
+	if first_trade_installed then
+		return
+	end
+	first_trade_installed = true
+	RegisterScriptCallback("save_state", on_save_state)
+	RegisterScriptCallback("load_state", on_load_state)
+	RegisterScriptCallback("GUI_on_show", on_first_trade_show)
+end
+
+local restock_hook_installed = false
+local hook_warned = false
+
+--- Packs values into a table with an explicit count, so nil values are kept.
+---@param ... any Values to pack
+---@return table packed_values Array of the values, with field n set to their count
+local function pack_results(...)
+	return { n = select("#", ...), ... }
+end
+
+-- Wraps trade_manager.update once. Called from on_game_start, never at file load.
+--- Wraps trade_manager.update once so every update also runs the restock check.
+---@return nil
+function install_restock_hook()
+	install_first_trade_fallback()
+	if restock_hook_installed then
+		return
+	end
+	local trade_manager_module = trade_manager
+	if not (trade_manager_module and trade_manager_module.update and trade_manager_module.get_trade_profile) then
+		if not hook_warned then
+			hook_warned = true
+			trader_customizer_utils.log_line("! [TraderCustomizer] trade_manager not found; restock hook disabled")
+		end
+		return
+	end
+	local original = trade_manager_module.update
+	trade_manager_module.update = function(npc, force_refresh)
+		local succeeded, pre_update_state = pcall(function()
+			if not (npc and npc:alive()) then
+				return nil
+			end
+			local id = npc:id()
+			return {
+				npc = npc,
+				trader_id = id,
+				trader_section = npc:section(),
+				trader_name = npc:name(),
+				reup_time = trade_manager.get_trade_profile(id, "resupply_time"),
+			}
+		end)
+		if not succeeded then
+			trader_customizer_utils.log_line("! [TraderCustomizer] restock check failed: %s", tostring(pre_update_state))
+			pre_update_state = nil
+		end
+		-- the original is always called exactly once, with the same args, inside pcall so its failure can be logged
+		local call_results = pack_results(pcall(original, npc, force_refresh))
+		if not call_results[1] then
+			local failed_trader_label = pre_update_state and trader_customizer_utils.trader_label(pre_update_state.trader_id, nil)
+				or "unknown trader"
+			trader_customizer_utils.log_line(
+				"! [TraderCustomizer] trade_manager.update failed for %s: %s",
+				failed_trader_label,
+				tostring(call_results[2])
+			)
+			after_update(pre_update_state, force_refresh)
+			error(call_results[2], 0)
+		end
+		return after_update(pre_update_state, force_refresh, unpack(call_results, 2, call_results.n))
+	end
+	restock_hook_installed = true
+end

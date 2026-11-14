@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+
+	<string id="ui_mcm_menu_trader_quests">
+		<text>Quests</text>
+	</string>
+	<string id="ui_mcm_menu_tq_general">
+		<text>General</text>
+	</string>
+	<string id="ui_mcm_menu_tq_rescue">
+		<text>Courier rescue</text>
+	</string>
+	<string id="ui_mcm_menu_tq_route">
+		<text>Clear the route</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_general_enable">
+		<text>Enable trader quests</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_general_enable_desc">
+		<text>Master switch. Off means no new quests start and limited stock is not applied.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_general_debug_mode">
+		<text>Debug logging</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_general_debug_mode_desc">
+		<text>Prints [TraderQuests] trace lines to the log.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_general_quest_cooldown_hours">
+		<text>Cooldown after a quest starts (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_general_quest_cooldown_hours_desc">
+		<text>Game hours after a quest starts before another quest can start. Shared by the courier rescue and the route quest.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_general_morning_reminders">
+		<text>Morning reminders</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_general_morning_reminders_desc">
+		<text>While a quest runs, its trader sends one PDA message each morning, around 07:00. Not sent during the courier escort.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_enable_rescue">
+		<text>Enable courier rescue</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_enable_rescue_desc">
+		<text>Failed part searches of Ellion's TraderRequests can start a rescue of the courier who was carrying the part. Needs TraderRequests.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_rescue_chance">
+		<text>Rescue chance per failed part (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_rescue_chance_desc">
+		<text>Chance that a failed part search starts a courier rescue.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_alive_percent">
+		<text>Outcome weight: courier alive</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_alive_percent_desc">
+		<text>Relative weight of the courier being alive and escorted back to the trader. The weights need not add up to 100.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_dead_percent">
+		<text>Outcome weight: courier dead</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_dead_percent_desc">
+		<text>Relative weight of the courier being dead when the actor arrives. The part is lost.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_stash_percent">
+		<text>Outcome weight: stash</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_stash_percent_desc">
+		<text>Relative weight of the courier handing over a stash with the part instead of coming back.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_rescue_time_limit_hours">
+		<text>Rescue time limit (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_rescue_time_limit_hours_desc">
+		<text>Game hours to free the courier before the rescue fails. The escort itself has no limit.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_enable_route">
+		<text>Enable route quest</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_enable_route_desc">
+		<text>Some shipment rolls of Ellion's TraderCustomizer turn into a quest to clear hostiles from the route. Needs TraderCustomizer.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_route_chance">
+		<text>Quest chance per shipment (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_route_chance_desc">
+		<text>Chance per missed shipment roll that a route quest starts.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_route_mutant_percent">
+		<text>Mutant share of route squads (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_route_mutant_percent_desc">
+		<text>Chance that the hostile squad on the route is a group of mutants instead of stalkers.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_route_time_limit_hours">
+		<text>Route time limit (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_route_time_limit_hours_desc">
+		<text>Game hours to clear the route before the quest fails.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_route_boost_percent">
+		<text>Boost of the forced shipment (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_route_boost_percent_desc">
+		<text>Boost percent given to TraderCustomizer for the next shipment of the rolled group when the route is cleared. 300 is the default.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_limited_stock_percent">
+		<text>Limited stock amount (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_limited_stock_percent_desc">
+		<text>Share of the normal stock a trader keeps after a failed route quest, while the limit runs. Applied at restock or trade open.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_limited_stock_hours">
+		<text>Limited stock time (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_limited_stock_hours_desc">
+		<text>Game hours that a trader's stock stays limited after a failed route quest.</text>
+	</string>
+
+</string_table>

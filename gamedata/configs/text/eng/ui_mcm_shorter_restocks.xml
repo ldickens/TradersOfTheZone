@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="windows-1251"?>
+
+<string_table>
+
+	<string id="ui_mcm_menu_shorter_restocks">
+		<text>Restocks</text>
+	</string>
+	<string id="ui_mcm_menu_sr_general">
+		<text>General</text>
+	</string>
+	<string id="ui_mcm_shorter_restocks_title">
+		<text>Shorter Restocks</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_enable">
+		<text>Enable</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_enable_desc">
+		<text>Turns the restock schedule on or off. Off leaves the vanilla restock timing in place after the next vanilla restock.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_mode">
+		<text>Mode</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_mode_desc">
+		<text>Scheduled: each restock lands on the next delivery hour after the gap. Countdown: each restock lands a set number of hours after the last one.</text>
+	</string>
+	<!-- MCM list item keys use the form <path>_<option>_lst_<value> with no ui_mcm_ prefix.
+	     The path is traders_of_the_zone/shorter_restocks/sr_general, so the keys are traders_of_the_zone_shorter_restocks_sr_general_<option>_lst_<value>. -->
+	<string id="traders_of_the_zone_shorter_restocks_sr_general_mode_lst_scheduled">
+		<text>Scheduled</text>
+	</string>
+	<string id="traders_of_the_zone_shorter_restocks_sr_general_mode_lst_countdown">
+		<text>Countdown</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_delivery_hour_1">
+		<text>Delivery hour 1</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_delivery_hour_1_desc">
+		<text>Hour of the day (0-23) when a scheduled restock is delivered. -1 = slot off. Used in scheduled mode only.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_delivery_hour_2">
+		<text>Delivery hour 2</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_delivery_hour_2_desc">
+		<text>Second delivery hour (0-23). -1 = slot off.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_delivery_hour_3">
+		<text>Delivery hour 3</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_delivery_hour_3_desc">
+		<text>Third delivery hour (0-23). -1 = slot off.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_delivery_hour_4">
+		<text>Delivery hour 4</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_delivery_hour_4_desc">
+		<text>Fourth delivery hour (0-23). -1 = slot off.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_scheduled_min_gap_hours">
+		<text>Scheduled minimum gap (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_scheduled_min_gap_hours_desc">
+		<text>Scheduled mode with regions off: hours after the last restock before the next delivery slot is taken.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_countdown_hours">
+		<text>Countdown hours</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_countdown_hours_desc">
+		<text>Countdown mode with regions off: hours from the last restock to the next one.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_countdown_deviation_hours">
+		<text>Countdown deviation (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_countdown_deviation_hours_desc">
+		<text>Countdown mode with regions off: random deviation (plus or minus) around the countdown hours. The gap never drops below 1 hour.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_use_regions">
+		<text>Use regions</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_use_regions_desc">
+		<text>Takes the gap from the trader's region (South, Central or North) instead of the countdown or minimum gap options.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_south_min_hours">
+		<text>South minimum gap (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_south_min_hours_desc">
+		<text>Shortest gap for South traders, in hours.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_south_max_hours">
+		<text>South maximum gap (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_south_max_hours_desc">
+		<text>Longest gap for South traders, in hours. A value below the minimum is swapped with it.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_central_min_hours">
+		<text>Central minimum gap (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_central_min_hours_desc">
+		<text>Shortest gap for Central traders, in hours.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_central_max_hours">
+		<text>Central maximum gap (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_central_max_hours_desc">
+		<text>Longest gap for Central traders, in hours. A value below the minimum is swapped with it.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_north_min_hours">
+		<text>North minimum gap (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_north_min_hours_desc">
+		<text>Shortest gap for North traders, in hours.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_north_max_hours">
+		<text>North maximum gap (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_north_max_hours_desc">
+		<text>Longest gap for North traders, in hours. A value below the minimum is swapped with it.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_unknown_region">
+		<text>Unknown region</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_unknown_region_desc">
+		<text>Region used for a trader whose level is not listed in the region table.</text>
+	</string>
+	<string id="traders_of_the_zone_shorter_restocks_sr_general_unknown_region_lst_south">
+		<text>South</text>
+	</string>
+	<string id="traders_of_the_zone_shorter_restocks_sr_general_unknown_region_lst_central">
+		<text>Central</text>
+	</string>
+	<string id="traders_of_the_zone_shorter_restocks_sr_general_unknown_region_lst_north">
+		<text>North</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_debug_mode">
+		<text>Debug mode</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_shorter_restocks_sr_general_debug_mode_desc">
+		<text>Prints a trace line for every schedule and restock: trader, region, last restock, next restock and gap.</text>
+	</string>
+
+</string_table>

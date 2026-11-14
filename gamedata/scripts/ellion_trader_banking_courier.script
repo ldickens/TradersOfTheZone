@@ -1,0 +1,2733 @@
+-- ======================================================================
+-- Ellion's Trader Banking: courier. Each faction's starter bank trader sends an offer PDA once the actor's goodwill with that
+-- faction reaches courier_settings.unlock_goodwill. The offer is reminded every courier_settings.reminder_interval_hours until the
+-- actor talks to any bank trader of that faction (dialogue in modxml_ellion_trader_banking_courier.script). The dialogue unlocks the faction.
+-- An unlocked faction shows the Shipments button in the loot window of its owned banks. The button opens a shipment pane above the bank:
+-- items move between the actor, the bank and a shipment box kept per bank. Sending moves the items into a transit box that travels to the destination bank.
+-- Items in an unsent shipment count toward the capacity of their bank, through ellion_trader_banking.get_reserved_weight_kg.
+-- The checks run from actor_on_update every courier_settings.check_interval_minutes of in-game time. Saved under ellion_trader_banking_courier.
+-- Levels are grouped in rows, and the row distance of two bank traders is the difference of their rows.
+-- The levels are engine level names, from configs/game_levels.ltx.
+-- ======================================================================
+
+--- Engine level name -> row number. Row 0 is Cordon and the Great Swamps, row 3 is Jupiter and Zaton.
+--- Monkey-patch example: change an entry in on_game_start, before the row distance is read.
+--- ellion_trader_banking_courier.courier_level_rows["l02_garbage"] = 0
+courier_level_rows = {
+	-- Row 0
+	l01_escape = 0,
+	k00_marsh = 0,
+	k01_darkscape = 0,
+	-- Row 1
+	l03_agroprom = 1,
+	l02_garbage = 1,
+	l04_darkvalley = 1,
+	-- Row 2
+	l08_yantar = 2,
+	l09_deadcity = 2,
+	l05_bar = 2,
+	l07_military = 2,
+	-- Row 3
+	jupiter = 3,
+	zaton = 3,
+}
+
+--- Bank trader id -> engine level name of the level the trader is on. Keys are specific_character ids.
+--- Monkey-patch example: add an entry in on_game_start, before the row distance is read.
+--- ellion_trader_banking_courier.bank_trader_levels["my_trader_specific_character"] = "l01_escape"
+bank_trader_levels = {
+	-- Sidorovich (Cordon)
+	esc_2_12_stalker_trader = "l01_escape",
+	-- Loris (Cordon)
+	esc_main_base_trader_mlr = "l01_escape",
+	-- Major Zhurov (Cordon)
+	esc_3_16_military_trader = "l01_escape",
+	-- Clear Sky trader (Great Swamps)
+	mar_base_owl_stalker_trader = "k00_marsh",
+	-- General Petrenko (Rostok)
+	bar_dolg_general_petrenko_stalker = "l05_bar",
+	-- Skinflint (Army Warehouses)
+	mil_smart_terrain_7_10_freedom_trader_stalker = "l07_military",
+	-- Cutter (Darkscape)
+	dasc_trade_mlr = "k01_darkscape",
+	-- Bandit trader (Dark Valley)
+	val_smart_terrain_7_4_bandit_trader_stalker = "l04_darkvalley",
+	-- Military trader (Agroprom)
+	agr_smart_terrain_1_6_army_trader_stalker = "l03_agroprom",
+	-- Sakharov (Yantar)
+	yan_stalker_sakharov = "l08_yantar",
+	-- Mercenary trader (Dead City)
+	cit_killers_merc_trader_stalker = "l09_deadcity",
+	-- Loner trader (Zaton)
+	zat_b30_owl_stalker_trader = "zaton",
+	-- Ashot (Jupiter)
+	jup_a6_freedom_trader_ashot = "jupiter",
+	-- Professor Hermann (Jupiter)
+	jup_b6_scientist_nuclear_physicist = "jupiter",
+	-- ISG leader (Jupiter)
+	jup_depo_isg_leader = "jupiter",
+}
+
+local SAVE_KEY = "ellion_trader_banking_courier"
+local BANK_BOX_SECTION = "ellion_bank_box"
+local SECONDS_PER_MINUTE = 60
+local SECONDS_PER_HOUR = 3600
+local POLL_REAL_INTERVAL_MS = 5000
+local NEWS_DELAY_MS = 0
+local NEWS_SHOW_MS = 10000
+local MESSAGE_SHOW_SECONDS = 3
+local FALLBACK_NEWS_ICON = "ui_iconsTotal_grouping"
+local FALLBACK_SENDER_NAME_ID = "st_ellion_courier_fallback_sender"
+local OFFER_NEWS_TEXT_ID = "st_ellion_courier_offer_news"
+local REMINDER_NEWS_TEXT_ID = "st_ellion_courier_reminder_news"
+local SHIPMENTS_BUTTON_NAME = "ellion_courier_shipments"
+local SHIPMENTS_UI_XML_FILE = "ui_ellion_trader_banking_courier.xml"
+local SHIPMENTS_BUTTON_XML_PATH = "shipments_button"
+local SHIPMENTS_BUTTON_GAP_PX = 4
+local SHIPMENT_BOX_SECTION = "ellion_shipment_box"
+local SHIPMENT_BAG_ID = "shipment_bag"
+local SHIPMENT_CONTAINER_XML_PATH = "shipment_cont"
+local SHIPMENT_LABEL_XML_PATH = "shipment_weight"
+local SHIPMENT_PROPERTY_NAMES = { "move", "move_all" }
+local SHIPMENT_WEIGHT_TEXT_ID = "st_ellion_courier_shipment_weight"
+local SHIPMENT_FULL_TEXT_ID = "st_ellion_courier_shipment_full"
+local SHIPMENT_BANK_FULL_TEXT_ID = "st_ellion_courier_shipment_bank_full"
+local SHIPMENT_BLOCKED_TEXT_ID = "st_ellion_courier_shipment_blocked_item"
+local SHIPMENT_LABEL_HEIGHT_PX = 18
+local SHIPMENT_GAP_PX = 4
+local SHIPMENT_HEIGHT_RATIO = 0.4
+local SHIPMENT_SEPARATOR_HEIGHT_PX = 2
+local SHIPMENT_HEADER_HEIGHT_PX = 26
+local SHIPMENT_SEPARATOR_XML_PATH = "shipment_separator"
+local SHIPMENT_DESTINATION_XML_PATH = "shipment_destination"
+local SHIPMENT_DESTINATION_NAME = "ellion_courier_shipment_destination"
+local SHIPMENT_SEND_XML_PATH = "shipment_send"
+local SHIPMENT_FEE_XML_PATH = "shipment_fee"
+local SEND_BUTTON_TEXT_ID = "st_ellion_courier_send_button"
+local DESTINATION_NONE_TEXT_ID = "st_ellion_courier_destination_none"
+local DESTINATION_ENTRY_TEXT_ID = "st_ellion_courier_destination_entry"
+local FEE_ETA_TEXT_ID = "st_ellion_courier_fee_eta"
+local DESTINATION_MIN_GOODWILL = -1000
+local SHIPMENT_OBJECT_WAIT_MS = 5000
+local REFUSAL_MESSAGE_INTERVAL_MS = 1000
+local BOX_RAISE_METERS = 50
+local TRANSIT_BOX_SECTION = "ellion_transit_box"
+local SHIPMENT_SEND_NAME = "ellion_courier_shipment_send"
+local SHIPMENT_EVENT = { group = "ellion_trader_banking_courier", send_prefix = "send_", deliver_prefix = "deliver_", tick_seconds = 0.25, timeout_ms = 10000 }
+local SHIPMENT_TEXT_IDS = {
+	shipments_button = "st_ellion_courier_shipments_button",
+	in_transit = "st_ellion_courier_send_in_transit",
+	refused_empty = "st_ellion_courier_send_empty",
+	refused_no_destination = "st_ellion_courier_send_no_destination",
+	refused_cannot_pay = "st_ellion_courier_send_cannot_pay",
+	refused_underway = "st_ellion_courier_send_underway",
+	send_pda = "st_ellion_courier_send_pda",
+	arrival_pda = "st_ellion_courier_arrival_pda",
+	return_dead_pda = "st_ellion_courier_return_dead_pda",
+	return_hostile_pda = "st_ellion_courier_return_hostile_pda",
+	returned_pda = "st_ellion_courier_returned_pda",
+}
+local UNDERWAY_SHIPMENT_STATUSES = { loading = true, in_transit = true, returning = true }
+
+--- Public settings of the courier. Monkey-patch example, in on_game_start of your own script:
+--- ellion_trader_banking_courier.courier_settings.unlock_goodwill = 800
+--- Read at use time, so a change applies at the next check or the next loot window.
+--- enabled turns the offers, reminders, dialogue and the Shipments button on or off.
+--- force_unlock shows the Shipments button at every owned bank, regardless of unlock. Use it only to test the button placement.
+--- debug prints detailed trace lines.
+--- shipment_base_kg and shipment_step_kg set the weight cap of a shipment: shipment_base_kg at goodwill tier 1 or below, plus shipment_step_kg for each further tier.
+--- With the defaults that is 50 kg at tier 1, 75 kg at tier 2 and 100 kg at tier 3, counted with the faction of the bank's trader.
+--- fee_base_ru, fee_per_kg_ru and fee_per_level_ru set the shipping fee: fee_base_ru, plus fee_per_kg_ru for each kg (rounded up), plus fee_per_level_ru for each level of distance.
+--- transit_base_hours and transit_per_level_hours set the transit time: transit_base_hours, plus transit_per_level_hours for each level of distance.
+---@type EllionTraderBankingCourierSettings
+courier_settings = {
+	enabled = true,
+	force_unlock = false,
+	debug = false,
+	unlock_goodwill = 1000,
+	check_interval_minutes = 30,
+	reminder_interval_hours = 48,
+	button_width = 100,
+	shipment_base_kg = 50,
+	shipment_step_kg = 25,
+	fee_base_ru = 1500,
+	fee_per_kg_ru = 300,
+	fee_per_level_ru = 1500,
+	transit_base_hours = 6,
+	transit_per_level_hours = 4,
+}
+
+---Settings of the courier. Read from courier_settings at use time.
+---@class EllionTraderBankingCourierSettings
+---@field enabled boolean true turns the courier on: offers, reminders, dialogue and the Shipments button
+---@field force_unlock boolean true shows the Shipments button at every owned bank, regardless of unlock
+---@field debug boolean true prints detailed trace lines
+---@field unlock_goodwill number goodwill with a faction needed for the offer
+---@field check_interval_minutes number in-game minutes between two courier checks
+---@field reminder_interval_hours number in-game hours between two offer reminders
+---@field button_width number width of the Shipments button and of the Send button in UI units
+---@field shipment_base_kg number weight cap of a shipment in kg at goodwill tier 1 or below
+---@field shipment_step_kg number kg added to the weight cap of a shipment for each goodwill tier after the first
+---@field fee_base_ru number base shipping fee in RU
+---@field fee_per_kg_ru number shipping fee in RU for each kg of the shipment, rounded up
+---@field fee_per_level_ru number shipping fee in RU for each level of distance
+---@field transit_base_hours number base transit time in in-game hours
+---@field transit_per_level_hours number transit time in in-game hours for each level of distance
+
+---Plain copy of a game CTime, safe to save. Fields are Y, M, D, h, m, s and ms.
+---@class EllionTraderBankingClock
+---@field Y integer year
+---@field M integer month
+---@field D integer day
+---@field h integer hour
+---@field m integer minute
+---@field s integer second
+---@field ms integer millisecond
+
+---Courier state of one faction. Holds plain values only.
+---@class EllionTraderBankingCourierFaction
+---@field offer_sent boolean true once the offer PDA was sent
+---@field unlocked boolean true once the actor accepted the offer in the dialogue
+---@field last_reminder_time EllionTraderBankingClock|nil in-game time of the offer or of the last reminder
+
+---Saved courier state.
+---@class EllionTraderBankingCourierData
+---@field factions table<string, EllionTraderBankingCourierFaction> faction community -> courier state
+---@field last_check_time EllionTraderBankingClock|nil in-game time of the last periodic check
+---@field shipment_box_ids table<string, integer> origin bank trader id -> id of the shipment box server object of that bank
+---@field shipments table<integer, EllionTraderBankingShipment> transit box id -> shipment record of the shipment carried in that box
+
+---Plain rectangle in UI units.
+---@class EllionTraderBankingRect
+---@field x number left position
+---@field y number top position
+---@field width number width
+---@field height number height
+
+---Rectangles of the parts of the npc pane while the shipment pane is shown, from top to bottom: header, info row, shipment, separator, bank.
+---@class EllionTraderBankingPaneLayout
+---@field header EllionTraderBankingRect rectangle of the header row: destination dropdown at the left, Send button at the right edge
+---@field label EllionTraderBankingRect rectangle of the info row: shipment weight label and fee label
+---@field shipment EllionTraderBankingRect rectangle of the shipment container (shipment_bag)
+---@field separator EllionTraderBankingRect rectangle of the separator line between the shipment container and the bank container
+---@field bank EllionTraderBankingRect rectangle of the bank container (npc_bag)
+
+---Shipment pane of one loot window. Holds the UI objects of that window and plain values only.
+---@class EllionTraderBankingShipmentPane
+---@field container table UICellContainer of the shipment cells
+---@field label table weight label of the shipment
+---@field fee_label table|nil fee and transit label of the selected destination, nil when it could not be created
+---@field separator table|nil separator line above the header row, nil when it could not be created
+---@field destination_dropdown table|nil destination dropdown, nil when it could not be created
+---@field send_button table|nil Send button, nil when it could not be created
+---@field destination_ids string[] trader id of each dropdown entry, by entry index
+---@field selected_destination_id string|nil trader id of the selected destination, nil when none is selected
+---@field shipment_on boolean true while the shipment pane is shown
+---@field trader_id string|nil origin bank trader id while the pane is shown
+---@field original_bag_rect EllionTraderBankingRect|nil rectangle of the bank container before its first shrink
+---@field pending_refresh_until_ms number|nil time_global value until which the shipment cells are retried
+
+---Destination of a shipment that passed is_valid_destination. Used to sort the destinations. Holds plain values only.
+---@class EllionTraderBankingDestination
+---@field trader_id string specific_character id of the destination bank trader
+---@field name string name of the destination trader
+---@field level_distance integer row distance of the origin and destination banks
+
+---Fee, transit time and weight of a shipment to the selected destination. Holds plain values only.
+---@class EllionTraderBankingShipmentQuote
+---@field fee_ru integer shipping fee in RU
+---@field transit_hours number transit time in in-game hours
+---@field weight_kg number total weight of the shipment in kg
+
+---One shipment from an origin bank to a destination bank. Saved under courier_data.shipments, keyed by transit_box_id. Holds plain values only.
+---@class EllionTraderBankingShipment
+---@field origin_id string specific_character id of the origin bank trader, who is paid the fee
+---@field destination_id string specific_character id of the destination bank trader
+---@field transit_box_id integer id of the transit box server object that carries the items
+---@field fee_ru integer shipping fee paid to the origin trader in RU
+---@field weight_kg number weight of the items at Send in kg
+---@field item_count integer number of items at Send
+---@field departure_clock EllionTraderBankingClock|nil in-game time the transit started, nil while loading
+---@field arrival_clock EllionTraderBankingClock|nil in-game time the current transit ends, nil while loading
+---@field status string "loading" until the items are in the transit box, "in_transit", "arrived", "returning" or "returned"
+---@field return_reason string|nil "dead" or "hostile" while returning, nil otherwise
+
+---A move that involves the shipment. Checked by Cond_Move, run by Action_Move.
+---@class EllionTraderBankingShipmentMove
+---@field from_bag string bag the items leave
+---@field to_bag string bag the items go to
+---@field is_destination_allowed boolean false when the shipment can't exchange items with that bag
+---@field item_ids table<integer, boolean> ids of the moved item and, with Ctrl, its stack children
+---@field weight_kg number total weight of the moved items in kg
+
+---@type EllionTraderBankingCourierData
+local courier_data = { factions = {}, last_check_time = nil, shipment_box_ids = {}, shipments = {} }
+-- Real time in ms before which actor_on_update does nothing, so the check runs at most every POLL_REAL_INTERVAL_MS.
+local next_poll_ms = 0
+-- Set once the engine callbacks are registered, so repeated on_game_start calls do not register them again.
+local callbacks_installed = false
+-- Set once the UIInventory Reset hook is installed, so repeated on_game_start calls do not wrap it again.
+local ui_hooks_installed = false
+-- Set once the get_reserved_weight_kg hook of ellion_trader_banking is installed, so repeated on_game_start calls do not wrap it again.
+local reserved_weight_hook_installed = false
+-- Set once the missing Take All warning is logged, so it logs once.
+local warned_missing_take_all = false
+-- Quest flag of each item section, section name -> boolean. Negative results are cached too.
+local quest_section_cache = {}
+-- Time_global value of the last shipment refusal message, so a message is not repeated every frame.
+local last_refusal_message_ms = 0
+-- Transit box ids whose return waits for a dead origin trader, so the log line is written once.
+local blocked_return_warned_ids = {}
+-- Trader ids whose name fell back to the fallback caption, so the warning is written once per trader.
+local name_fallback_warned_ids = {}
+
+---Prints one log line with the mod prefix. The message is built here with string.format inside pcall, then printf gets it with no extra args.
+---@param level_symbol string|nil "~" for warnings and fallbacks, "!" for errors, nil for plain info
+---@param format_text string format string of the message, with %s placeholders only
+---@param ... any values for the placeholders of format_text
+---@return nil
+local function log_line(level_symbol, format_text, ...)
+	local format_ok, message_text = pcall(string.format, format_text, ...)
+	if not format_ok then
+		message_text = tostring(format_text)
+	end
+	local line_prefix = "[TraderBanking] "
+	if level_symbol then
+		line_prefix = level_symbol .. " " .. line_prefix
+	end
+	printf(line_prefix .. message_text)
+end
+
+---Returns the courier row of a bank trader, found from its level. Returns nil when the trader has no level or its level has no row.
+---@param trader_id string specific_character id of the bank trader
+---@return integer|nil row_number row number of the trader's level, nil when unknown
+local function get_trader_row(trader_id)
+	local trader_level_name = bank_trader_levels[trader_id]
+	if trader_level_name == nil then
+		return nil
+	end
+	return courier_level_rows[trader_level_name]
+end
+
+---Returns how many rows apart the levels of two bank traders are. Returns 0 with a warning when the level or row of either trader is unknown.
+---@param origin_trader_id string specific_character id of the first bank trader
+---@param destination_trader_id string specific_character id of the second bank trader
+---@return number row_distance absolute difference of the two rows, 0 when a row is unknown
+function get_trader_row_distance(origin_trader_id, destination_trader_id)
+	local origin_row = get_trader_row(origin_trader_id)
+	local destination_row = get_trader_row(destination_trader_id)
+	if origin_row == nil or destination_row == nil then
+		log_line("~", "row distance of traders %s and %s is unknown, using 0", tostring(origin_trader_id), tostring(destination_trader_id))
+		return 0
+	end
+	return math.abs(origin_row - destination_row)
+end
+
+---Prints a trace line only when courier_settings.debug is on.
+---@param format_text string format string of the message, with %s placeholders only
+---@param ... any values for the placeholders of format_text
+---@return nil
+local function debug_log_line(format_text, ...)
+	if courier_settings.debug == true then
+		log_line(nil, format_text, ...)
+	end
+end
+
+---Runs a body under pcall. A failure logs an error and never reaches the game.
+---@param body_name string name of the body, used in the log line
+---@param body_function fun(...: any): nil the body to run
+---@param ... any arguments of the body
+---@return nil
+local function run_guarded(body_name, body_function, ...)
+	local body_ok, body_error = pcall(body_function, ...)
+	if not body_ok then
+		log_line("!", "%s failed: %s", body_name, tostring(body_error))
+	end
+end
+
+---Converts a game CTime to a plain clock table that is safe to save.
+---@param game_time userdata CTime
+---@return EllionTraderBankingClock clock_table plain copy of the game time
+local function game_time_to_clock_table(game_time)
+	local year, month, day, hour, minute, second, millisecond = game_time:get()
+	return { Y = year, M = month, D = day, h = hour, m = minute, s = second, ms = millisecond }
+end
+
+---Converts a plain clock table back to a game CTime.
+---@param clock_table EllionTraderBankingClock plain clock table
+---@return userdata game_time CTime of the clock table
+local function clock_table_to_game_time(clock_table)
+	local game_time = game.CTime()
+	game_time:set(clock_table.Y, clock_table.M, clock_table.D, clock_table.h, clock_table.m, clock_table.s, clock_table.ms)
+	return game_time
+end
+
+---Returns true when the action is due: no time is saved yet, the interval has passed since the saved time, or the saved time lies in the future (the clock went back).
+---@param saved_clock EllionTraderBankingClock|nil saved in-game time, nil when never saved
+---@param interval_seconds number seconds that must pass
+---@param now_game_time userdata CTime of the current game time
+---@return boolean is_due true when the action is due now
+local function is_interval_due(saved_clock, interval_seconds, now_game_time)
+	if saved_clock == nil then
+		return true
+	end
+	local elapsed_seconds = now_game_time:diffSec(clock_table_to_game_time(saved_clock))
+	return elapsed_seconds < 0 or elapsed_seconds >= interval_seconds
+end
+
+---Returns the courier state of a faction, creating an empty record when it has none yet.
+---@param faction_community string community id of the faction
+---@return EllionTraderBankingCourierFaction faction_record the saved courier state of the faction
+local function get_faction_record(faction_community)
+	local existing_record = courier_data.factions[faction_community]
+	if not existing_record then
+		existing_record = { offer_sent = false, unlocked = false, last_reminder_time = nil }
+		courier_data.factions[faction_community] = existing_record
+	end
+	return existing_record
+end
+
+---Returns the server object of a trader. Many story traders, such as Sidorovich, have a story id equal to their specific_character id, so the story object is tried first.
+---Otherwise the object comes from ellion_trader_banking.get_bank_trader_server_object_id. Runs under pcall through read_trader_display.
+---@param trader_id string specific_character id of the trader
+---@return cse_alife_object|nil server_object server object of the trader, nil when it is not found
+local function find_trader_server_object(trader_id)
+	local story_server_object = get_story_se_object(trader_id)
+	if story_server_object and IsStalker(nil, story_server_object:clsid()) then
+		return story_server_object
+	end
+	local server_object_id = ellion_trader_banking.get_bank_trader_server_object_id(trader_id)
+	return server_object_id and alife_object(server_object_id)
+end
+
+---Reads the name and icon of a trader from its server object, found through find_trader_server_object. Runs under pcall through read_trader_display.
+---The server object of a stalker has character_name and character_icon, as base Anomaly dynamic_news_manager uses for its news senders.
+---@param trader_id string specific_character id of the trader
+---@return string|nil character_name name of the trader, nil when its server object is not found
+---@return string|nil character_icon icon texture of the trader, nil when its server object is not found
+local function read_trader_name_and_icon(trader_id)
+	local server_object = find_trader_server_object(trader_id)
+	if not server_object then
+		return nil, nil
+	end
+	return server_object:character_name(), server_object:character_icon()
+end
+
+---Returns the caption and the icon of a courier message: the trader name and icon, or the fallbacks when they can't be read.
+---A missing name logs one warning per trader, because the destination dropdown reads the names on every refresh.
+---@param trader_id string specific_character id of the sender trader
+---@return string sender_name caption of the message: the trader name, or the fallback
+---@return string sender_icon texture name of the icon: the trader icon, or the fallback
+local function read_trader_display(trader_id)
+	local fallback_name = game.translate_string(FALLBACK_SENDER_NAME_ID)
+	local read_ok, read_name_or_error, read_icon = pcall(read_trader_name_and_icon, trader_id)
+	if not read_ok then
+		log_line("~", "name and icon of trader %s can't be read, the fallback is used: %s", tostring(trader_id), tostring(read_name_or_error))
+		return fallback_name, FALLBACK_NEWS_ICON
+	end
+	if (read_name_or_error == nil or read_name_or_error == "") and not name_fallback_warned_ids[trader_id] then
+		name_fallback_warned_ids[trader_id] = true
+		log_line("~", "trader %s has no server object or no name, the fallback name is used", tostring(trader_id))
+	end
+	local sender_name = fallback_name
+	if read_name_or_error ~= nil and read_name_or_error ~= "" then
+		sender_name = read_name_or_error
+	end
+	local sender_icon = FALLBACK_NEWS_ICON
+	if read_icon ~= nil and read_icon ~= "" then
+		sender_icon = read_icon
+	end
+	return sender_name, sender_icon
+end
+
+---Returns a string table text with its %s placeholders filled in. The text is built with string.format inside pcall. A failure is logged and the raw text is returned.
+---@param text_id string string table id of the text
+---@param ... any values of the %s placeholders of the text, none for a text without placeholders
+---@return string message_text the formatted text, or the raw text when formatting fails
+local function format_courier_text(text_id, ...)
+	local raw_text = game.translate_string(text_id)
+	local format_ok, message_text_or_error = pcall(string.format, raw_text, ...)
+	if not format_ok then
+		log_line("!", "courier text %s failed: %s", tostring(text_id), tostring(message_text_or_error))
+		return raw_text
+	end
+	return message_text_or_error
+end
+
+---Sends one courier PDA message from a trader. The caption is the trader name and the icon is the trader icon. The text is formatted with the given values. Returns false when the actor is missing.
+---@param trader_id string specific_character id of the sender trader
+---@param text_id string string table id of the message text
+---@param ... any values of the %s placeholders of the message text
+---@return boolean is_sent true when the message was sent
+local function send_courier_news(trader_id, text_id, ...)
+	if not db.actor then
+		return false
+	end
+	local sender_name, sender_icon = read_trader_display(trader_id)
+	db.actor:give_game_news(sender_name, format_courier_text(text_id, ...), sender_icon, NEWS_DELAY_MS, NEWS_SHOW_MS)
+	return true
+end
+
+---Returns true when the sender trader may send a message: it is alive, or its server object is not found. A trader known to be dead never sends.
+---@param trader_id string specific_character id of the sender trader
+---@return boolean may_send true when the trader is not known to be dead
+local function can_trader_send(trader_id)
+	return ellion_trader_banking.is_bank_trader_alive(trader_id) ~= false
+end
+
+---Runs the offer or the reminder of one faction. The offer goes out once the goodwill is reached. A reminder goes out every reminder interval until the actor unlocks the faction. Goodwill that drops later revokes nothing. Runs under run_guarded through run_periodic_check.
+---@param faction_community string community id of the faction
+---@param now_game_time userdata CTime of the current game time
+---@return nil
+local function check_faction(faction_community, now_game_time)
+	local faction_record = get_faction_record(faction_community)
+	if faction_record.unlocked then
+		return
+	end
+	local sender_trader_id = ellion_trader_banking.starter_bank_traders[faction_community]
+	if sender_trader_id == nil then
+		debug_log_line("faction %s has no sender trader, no courier message", tostring(faction_community))
+		return
+	end
+	if not can_trader_send(sender_trader_id) then
+		debug_log_line("sender trader %s of faction %s is dead, no courier message", tostring(sender_trader_id), tostring(faction_community))
+		return
+	end
+	if not faction_record.offer_sent then
+		local faction_goodwill = ellion_trader_banking.get_faction_goodwill(faction_community)
+		if faction_goodwill >= courier_settings.unlock_goodwill then
+			if send_courier_news(sender_trader_id, OFFER_NEWS_TEXT_ID) then
+				faction_record.offer_sent = true
+				faction_record.last_reminder_time = game_time_to_clock_table(now_game_time)
+				log_line(nil, "courier offer sent for faction %s from trader %s", tostring(faction_community), tostring(sender_trader_id))
+			end
+		end
+		return
+	end
+	local reminder_seconds = courier_settings.reminder_interval_hours * SECONDS_PER_HOUR
+	if is_interval_due(faction_record.last_reminder_time, reminder_seconds, now_game_time) then
+		if send_courier_news(sender_trader_id, REMINDER_NEWS_TEXT_ID) then
+			faction_record.last_reminder_time = game_time_to_clock_table(now_game_time)
+			log_line(nil, "courier reminder sent for faction %s from trader %s", tostring(faction_community), tostring(sender_trader_id))
+		end
+	end
+end
+
+---Returns the unique faction communities of the bank traders, in no particular order.
+---@return string[] faction_communities unique faction communities of ellion_trader_banking.bank_trader_factions
+local function collect_faction_communities()
+	local seen_factions = {}
+	local faction_communities = {}
+	for _, faction_community in pairs(ellion_trader_banking.bank_trader_factions) do
+		if not seen_factions[faction_community] then
+			seen_factions[faction_community] = true
+			faction_communities[#faction_communities + 1] = faction_community
+		end
+	end
+	return faction_communities
+end
+
+-- Forward declarations of the shipment functions defined further down, after the helpers they use.
+local process_shipment_arrivals
+local run_shipment_poll
+local on_send_button_clicked
+
+---Runs the periodic courier check when courier_settings.check_interval_minutes of in-game time has passed since the last one. The check time is saved before the factions run, so a failing faction never repeats the whole check on every poll. The shipments are checked against the clock after the factions. Runs under run_guarded through on_actor_update.
+---@return nil
+local function run_periodic_check()
+	if courier_settings.enabled ~= true then
+		return
+	end
+	local now_game_time = game.get_game_time()
+	local interval_seconds = courier_settings.check_interval_minutes * SECONDS_PER_MINUTE
+	if not is_interval_due(courier_data.last_check_time, interval_seconds, now_game_time) then
+		return
+	end
+	courier_data.last_check_time = game_time_to_clock_table(now_game_time)
+	for _, faction_community in ipairs(collect_faction_communities()) do
+		run_guarded("courier check of faction " .. tostring(faction_community), check_faction, faction_community, now_game_time)
+	end
+	run_guarded("courier shipment arrivals", process_shipment_arrivals, now_game_time)
+end
+
+---Engine callback actor_on_update. Polls the courier check at most every POLL_REAL_INTERVAL_MS of real time, so most frames only read the time. The shipment poll runs after the check.
+---@return nil
+local function on_actor_update()
+	local now_ms = time_global()
+	if now_ms < next_poll_ms then
+		return
+	end
+	next_poll_ms = now_ms + POLL_REAL_INTERVAL_MS
+	run_guarded("actor_on_update", run_periodic_check)
+	run_guarded("courier shipment poll", run_shipment_poll)
+end
+
+---Returns the speaker of a dialogue that is not the actor.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return game_object npc_object the speaker whose id is not AC_ID
+local function get_npc_from_speakers(first_speaker, second_speaker)
+	if first_speaker:id() == AC_ID then
+		return second_speaker
+	end
+	return first_speaker
+end
+
+---Returns the faction of an NPC when the NPC is any bank trader of that faction, nil for every other NPC. The bank of the trader need not be owned. Runs under pcall through the dialogue checks.
+---@param npc_object game_object the NPC talked to
+---@return string|nil faction_community faction of the NPC from ellion_trader_banking.bank_trader_factions, nil when the NPC is not a bank trader with a faction
+local function get_dialog_bank_faction(npc_object)
+	local trader_id = npc_object:profile_name()
+	return ellion_trader_banking.bank_trader_factions[trader_id]
+end
+
+---Dialogue precondition check: true when the NPC is a bank trader of a faction whose offer was sent and that is not unlocked yet. False while the courier is off. Runs under run_precondition through can_offer_dialog.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean can_offer True when the courier offer dialogue may be shown
+local function evaluate_can_offer_dialog(first_speaker, second_speaker)
+	if courier_settings.enabled ~= true then
+		return false
+	end
+	local faction_community = get_dialog_bank_faction(get_npc_from_speakers(first_speaker, second_speaker))
+	if faction_community == nil then
+		return false
+	end
+	local faction_record = courier_data.factions[faction_community]
+	return faction_record ~= nil and faction_record.offer_sent == true and faction_record.unlocked ~= true
+end
+
+---Runs a dialogue precondition under pcall. A failure logs an error and fails closed.
+---@param precondition_name string name of the precondition, used in the log line
+---@param precondition_body fun(first_speaker: game_object, second_speaker: game_object): boolean the check to run
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean passes true when the precondition holds
+local function run_precondition(precondition_name, precondition_body, first_speaker, second_speaker)
+	local check_ok, result_or_error = pcall(precondition_body, first_speaker, second_speaker)
+	if not check_ok then
+		log_line("!", "%s precondition failed: %s", precondition_name, tostring(result_or_error))
+		return false
+	end
+	return result_or_error == true
+end
+
+---Dialogue precondition: true when the NPC of the dialogue is a bank trader of a faction whose offer was sent and that is not unlocked yet.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean can_offer True when the courier offer dialogue may be shown
+function can_offer_dialog(first_speaker, second_speaker)
+	return run_precondition("can_offer_dialog", evaluate_can_offer_dialog, first_speaker, second_speaker)
+end
+
+---Unlocks the faction of the bank trader of the dialogue. Refuses when no offer was sent to that faction. Runs under pcall through unlock_courier.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return nil
+local function run_unlock_courier(first_speaker, second_speaker)
+	local faction_community = get_dialog_bank_faction(get_npc_from_speakers(first_speaker, second_speaker))
+	if faction_community == nil then
+		log_line("~", "unlock_courier called for an NPC that is not a bank trader with a faction")
+		return
+	end
+	local faction_record = get_faction_record(faction_community)
+	if faction_record.offer_sent ~= true then
+		log_line("~", "unlock_courier refused, no offer was sent for faction %s", tostring(faction_community))
+		return
+	end
+	faction_record.unlocked = true
+	log_line(nil, "courier unlocked for faction %s", tostring(faction_community))
+end
+
+---Dialogue action: unlocks the courier of the faction of the bank trader, once its offer was sent.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return nil
+function unlock_courier(first_speaker, second_speaker)
+	local action_ok, error_text = pcall(run_unlock_courier, first_speaker, second_speaker)
+	if not action_ok then
+		log_line("!", "unlock_courier failed: %s", tostring(error_text))
+	end
+end
+
+---Returns the trader id of the bank whose saved box is the given box. Uses the public get_bank_box_id without creating a box. Returns nil when no bank trader uses the box.
+---@param box_id integer id of the box server object of the loot partner
+---@return string|nil trader_id specific_character id of the bank trader that owns the box
+local function find_bank_trader_id_of_box(box_id)
+	for trader_id in pairs(ellion_trader_banking.bank_traders) do
+		if ellion_trader_banking.get_bank_box_id(trader_id, false) == box_id then
+			return trader_id
+		end
+	end
+	return nil
+end
+
+---Returns true when the Shipments button may show for a loot window. It shows when the partner is a bank box of a trader whose bank the actor owns, and the faction of that trader is unlocked. force_unlock skips the unlock check. Runs under pcall through update_shipments_button.
+---@param inventory_window table the UIInventory window
+---@return boolean may_show true when the Shipments button shows
+local function evaluate_shipments_visible(inventory_window)
+	if courier_settings.enabled ~= true or inventory_window.mode ~= "loot" then
+		return false
+	end
+	local partner_object = inventory_window:GetPartner()
+	if not partner_object or partner_object:section() ~= BANK_BOX_SECTION then
+		return false
+	end
+	local trader_id = find_bank_trader_id_of_box(partner_object:id())
+	if trader_id == nil or not ellion_trader_banking.is_bank_owned(trader_id) then
+		return false
+	end
+	if courier_settings.force_unlock == true then
+		return true
+	end
+	local faction_community = ellion_trader_banking.bank_trader_factions[trader_id]
+	local faction_record = faction_community and courier_data.factions[faction_community]
+	return faction_record ~= nil and faction_record.unlocked == true
+end
+
+---Returns the id of an item given as a game object or as an id. Returns nil for nil.
+---@param item_or_id game_object|integer|nil the item, or its id
+---@return integer|nil item_id id of the item, nil when none is given
+local function get_item_id_of(item_or_id)
+	if item_or_id == nil then
+		return nil
+	end
+	if type(item_or_id) == "number" then
+		return item_or_id
+	end
+	return item_or_id:id()
+end
+
+---Returns the object of an item given as a game object or as an id. Returns nil when the object is not loaded.
+---@param item_or_id game_object|integer|nil the item, or its id
+---@return game_object|nil item_object the item object, nil when not loaded
+local function get_item_object_of(item_or_id)
+	if type(item_or_id) == "number" then
+		return level.object_by_id(item_or_id)
+	end
+	return item_or_id
+end
+
+---Reads the position and size of the frame of a cell container as a plain rectangle.
+---@param cell_container table UICellContainer whose frame is read
+---@return EllionTraderBankingRect frame_rect position and size of the frame in UI units
+local function read_container_rect(cell_container)
+	local frame_position = cell_container.prof:GetWndPos()
+	return {
+		x = frame_position.x,
+		y = frame_position.y,
+		width = cell_container.prof:GetWidth(),
+		height = cell_container.prof:GetHeight(),
+	}
+end
+
+---Splits the original rectangle of the bank container into the header row, the info row, the shipment part, a separator line and the bank part, from top to bottom. The shipment part takes SHIPMENT_HEIGHT_RATIO of the height, the bank part takes the rest, and every part has a gap of SHIPMENT_GAP_PX to the next. The header row starts at the top of the original rectangle.
+---@param original_rect EllionTraderBankingRect rectangle of the bank container before the shipment pane
+---@return EllionTraderBankingPaneLayout pane_layout rectangles of the header row, info row, shipment container, separator and bank container
+local function compute_pane_layout(original_rect)
+	local shipment_height = math.floor(original_rect.height * SHIPMENT_HEIGHT_RATIO)
+	local fixed_height = 4 * SHIPMENT_GAP_PX + SHIPMENT_SEPARATOR_HEIGHT_PX + SHIPMENT_HEADER_HEIGHT_PX + SHIPMENT_LABEL_HEIGHT_PX
+	local bank_height = original_rect.height - shipment_height - fixed_height
+	local header_top = original_rect.y
+	local label_top = header_top + SHIPMENT_HEADER_HEIGHT_PX + SHIPMENT_GAP_PX
+	local shipment_top = label_top + SHIPMENT_LABEL_HEIGHT_PX + SHIPMENT_GAP_PX
+	local separator_top = shipment_top + shipment_height + SHIPMENT_GAP_PX
+	local bank_top = separator_top + SHIPMENT_SEPARATOR_HEIGHT_PX + SHIPMENT_GAP_PX
+	return {
+		header = { x = original_rect.x, y = header_top, width = original_rect.width, height = SHIPMENT_HEADER_HEIGHT_PX },
+		label = { x = original_rect.x, y = label_top, width = original_rect.width, height = SHIPMENT_LABEL_HEIGHT_PX },
+		shipment = { x = original_rect.x, y = shipment_top, width = original_rect.width, height = shipment_height },
+		separator = { x = original_rect.x, y = separator_top, width = original_rect.width, height = SHIPMENT_SEPARATOR_HEIGHT_PX },
+		bank = { x = original_rect.x, y = bank_top, width = original_rect.width, height = bank_height },
+	}
+end
+
+---Converts a plain rectangle to a Frect for SetWndRect.
+---@param plain_rect EllionTraderBankingRect plain rectangle in UI units
+---@return userdata frect Frect with the same position and size
+local function to_frect(plain_rect)
+	return Frect():set(plain_rect.x, plain_rect.y, plain_rect.x + plain_rect.width, plain_rect.y + plain_rect.height)
+end
+
+---Shows or hides one control of the shipment pane. Does nothing for a control that could not be created.
+---@param control table|nil UI control of the shipment pane, nil when it could not be created
+---@param is_shown boolean true to show the control, false to hide it
+---@return nil
+local function show_pane_control(control, is_shown)
+	if control then
+		control:Show(is_shown)
+	end
+end
+
+---Returns true when a saved shipment box id is still a shipment box on the server.
+---@param box_id integer id of the shipment box server object
+---@return boolean is_valid true when the server object exists, is a box and has the shipment box section
+local function is_saved_shipment_box_valid(box_id)
+	local saved_box = alife_object(box_id)
+	return saved_box ~= nil and IsInvbox(nil, saved_box:clsid()) and saved_box:section_name() == SHIPMENT_BOX_SECTION
+end
+
+---Forces a shipment box strictly online, as the bank boxes are, so it stays loaded while the actor is away.
+---@param box_id integer id of the shipment box server object
+---@return nil
+local function force_box_online(box_id)
+	alife():set_switch_online(box_id, true)
+	alife():set_switch_offline(box_id, false)
+end
+
+---Returns true when a server object is on a game vertex of another level than the actor.
+---@param server_object cse_alife_object server object of the simulator
+---@return boolean is_other_level true when the object is on another level
+local function is_on_other_level(server_object)
+	local object_level_id = game_graph():vertex(server_object.m_game_vertex_id):level_id()
+	return object_level_id ~= alife():level_id()
+end
+
+---Returns where a new shipment box goes, the same way the bank box of the trader goes: the trader's position when the trader is on another level, otherwise the corner of the actor's level. Both are raised BOX_RAISE_METERS. On the actor's level the level vertex is the actor's, so alife_create gets a valid vertex.
+---@param trader_id string specific_character id of the origin bank trader
+---@return vector box_position position of the new box
+---@return integer box_level_vertex_id level vertex id of the new box
+---@return integer box_game_vertex_id game vertex id of the new box
+local function get_shipment_box_placement(trader_id)
+	local trader_object_id = ellion_trader_banking.get_bank_trader_server_object_id(trader_id)
+	local trader_server_object = trader_object_id and alife_object(trader_object_id)
+	if trader_server_object and is_on_other_level(trader_server_object) then
+		local trader_box_position = vec_set(trader_server_object.position)
+		trader_box_position.y = trader_box_position.y + BOX_RAISE_METERS
+		return trader_box_position, trader_server_object.m_level_vertex_id, trader_server_object.m_game_vertex_id
+	end
+	local box_position = vec_set(level.get_bounding_volume().min)
+	box_position.y = box_position.y + BOX_RAISE_METERS
+	return box_position, db.actor:level_vertex_id(), db.actor:game_vertex_id()
+end
+
+---Returns the shipment box id of an origin bank trader: the saved box when it still exists. When there is none and should_create is true, creates the box, saves its id under the trader and forces it online. Returns nil when there is no box and none is created.
+---@param trader_id string specific_character id of the origin bank trader
+---@param should_create boolean true to create the box when the trader has none
+---@return integer|nil box_id id of the shipment box, nil when there is no box
+local function get_shipment_box_id(trader_id, should_create)
+	local saved_box_id = courier_data.shipment_box_ids[trader_id]
+	if saved_box_id and is_saved_shipment_box_valid(saved_box_id) then
+		return saved_box_id
+	end
+	if not should_create then
+		return nil
+	end
+	if saved_box_id then
+		log_line("!", "shipment box %s of trader %s is missing or not a box, its items are lost", tostring(saved_box_id), tostring(trader_id))
+	end
+	local box_position, box_level_vertex_id, box_game_vertex_id = get_shipment_box_placement(trader_id)
+	local new_box = alife_create(SHIPMENT_BOX_SECTION, box_position, box_level_vertex_id, box_game_vertex_id)
+	if not new_box then
+		log_line("!", "could not create a shipment box for trader %s", tostring(trader_id))
+		return nil
+	end
+	courier_data.shipment_box_ids[trader_id] = new_box.id
+	force_box_online(new_box.id)
+	log_line(nil, "created shipment box %s for trader %s", tostring(new_box.id), tostring(trader_id))
+	return new_box.id
+end
+
+---Returns the game object of the shipment box of an origin bank trader, fetched fresh. Returns nil when the box has no id or its object is not loaded yet.
+---@param trader_id string specific_character id of the origin bank trader
+---@return game_object|nil box_object the shipment box object, nil when not loaded
+local function get_shipment_box_object(trader_id)
+	local box_id = get_shipment_box_id(trader_id, false)
+	if box_id == nil then
+		return nil
+	end
+	return level.object_by_id(box_id)
+end
+
+---Sums the weight of the items stored in a box. Nothing is moved.
+---@param box_object game_object|nil the box, nil when its object is not loaded
+---@return number total_weight_kg weight of the stored items in kg, 0 when the box is nil
+local function sum_box_weight(box_object)
+	if not box_object then
+		return 0
+	end
+	local total_weight_kg = 0
+	---Adds the weight of one stored item to the total.
+	---@param box_owner game_object the box, passed by iterate_inventory_box
+	---@param stored_item game_object an item stored in the box
+	---@return nil
+	local function add_stored_weight(box_owner, stored_item)
+		total_weight_kg = total_weight_kg + stored_item:weight()
+	end
+	box_object:iterate_inventory_box(add_stored_weight)
+	return total_weight_kg
+end
+
+---Returns the weight cap of the shipment of an origin bank trader in kg. It is shipment_base_kg at goodwill tier 1 or below, plus shipment_step_kg for each tier after the first. The tiers are the goodwill minimums of the bank, counted with the faction of the trader.
+---@param trader_id string specific_character id of the origin bank trader
+---@return number capacity_kg weight cap of the shipment in kg
+local function get_shipment_capacity_kg(trader_id)
+	local tier_count = 0
+	local trader_faction = ellion_trader_banking.bank_trader_factions[trader_id]
+	if trader_faction then
+		local faction_goodwill = ellion_trader_banking.get_faction_goodwill(trader_faction)
+		for _, goodwill_minimum in ipairs(ellion_trader_banking.goodwill_tier_minimums) do
+			if faction_goodwill >= goodwill_minimum then
+				tier_count = tier_count + 1
+			end
+		end
+	end
+	local step_count = math.max(tier_count - 1, 0)
+	return courier_settings.shipment_base_kg + courier_settings.shipment_step_kg * step_count
+end
+
+---Returns true when an item section is a quest item. Cached per section, negative results included.
+---@param item_section string section name of the item
+---@return boolean is_quest true when the item is a quest item
+local function is_quest_section(item_section)
+	local cached_value = quest_section_cache[item_section]
+	if cached_value == nil then
+		cached_value = SYS_GetParam(1, item_section, "quest_item") == true
+		quest_section_cache[item_section] = cached_value
+	end
+	return cached_value
+end
+
+---Returns true when an item is the package of a Courier Payments delivery. Soft-detected through the global ellion_cp_core, so it is false when Courier Payments is not installed.
+---@param item_id integer id of the item
+---@return boolean is_package true when the item is the delivery item of a delivery record
+local function is_courier_package(item_id)
+	local courier_payments_core = rawget(_G, "ellion_cp_core")
+	if type(courier_payments_core) ~= "table" or type(courier_payments_core.data) ~= "table" or type(courier_payments_core.data.deliveries) ~= "table" then
+		return false
+	end
+	for _, delivery_record in pairs(courier_payments_core.data.deliveries) do
+		if type(delivery_record) == "table" and delivery_record.item_id == item_id then
+			return true
+		end
+	end
+	return false
+end
+
+---Returns the string id of the refusal when an item may not enter the shipment: quest items and Courier Payments packages. Returns nil when the item may enter.
+---@param item_object game_object the item that would enter the shipment
+---@return string|nil refusal_text_id string id of the refusal message, nil when the item may enter
+local function get_blocked_item_text_id(item_object)
+	if is_quest_section(item_object:section()) or is_courier_package(item_object:id()) then
+		return SHIPMENT_BLOCKED_TEXT_ID
+	end
+	return nil
+end
+
+---Shows a shipment refusal message, at most once per REFUSAL_MESSAGE_INTERVAL_MS. The message is built with string.format inside pcall, and a failure is logged.
+---@param text_id string string table id of the message
+---@param value any value of the %s placeholder of the message, nil when the message has none
+---@return nil
+local function show_shipment_message(text_id, value)
+	local now_ms = time_global()
+	if now_ms - last_refusal_message_ms < REFUSAL_MESSAGE_INTERVAL_MS then
+		return
+	end
+	last_refusal_message_ms = now_ms
+	local format_ok, message_text_or_error = pcall(string.format, game.translate_string(text_id), tostring(value))
+	if not format_ok then
+		log_line("!", "shipment message %s failed: %s", tostring(text_id), tostring(message_text_or_error))
+		return
+	end
+	actor_menu.set_msg(1, message_text_or_error, MESSAGE_SHOW_SECONDS)
+end
+
+---Returns the origin bank trader id of the shipment when the shipment pane is shown in a loot window whose partner is a bank box. Returns nil in every other case.
+---@param inventory_window table the UIInventory window
+---@return string|nil trader_id origin bank trader id of the shipment, nil when the shipment pane is not active
+local function get_active_shipment_trader_id(inventory_window)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if not shipment_pane or shipment_pane.shipment_on ~= true or inventory_window.mode ~= "loot" then
+		return nil
+	end
+	local partner_object = inventory_window:GetPartner()
+	if not partner_object or partner_object:section() ~= BANK_BOX_SECTION then
+		return nil
+	end
+	return shipment_pane.trader_id
+end
+
+---Returns the group of a loot bag: "npc" for the bank container, "shipment" for the shipment container, "actor" for the actor bags.
+---@param bag_name string bag name of the loot window
+---@return string bag_group "actor", "npc" or "shipment"
+local function get_bag_group(bag_name)
+	if bag_name == "npc_bag" then
+		return "npc"
+	end
+	if bag_name == SHIPMENT_BAG_ID then
+		return "shipment"
+	end
+	return "actor"
+end
+
+---Returns the bag names of the steps of a transfer. The box of the bank and the shipment box can't pass items to each other directly, so a transfer between them goes through the actor: bank to actor and then actor to shipment, or the other way round.
+---@param from_bag string bag the items leave
+---@param to_bag string bag the items go to
+---@return string[] hop_bags bag names in order, two for a direct transfer and three through the actor
+local function get_transfer_hops(from_bag, to_bag)
+	if get_bag_group(from_bag) == "actor" or get_bag_group(to_bag) == "actor" then
+		return { from_bag, to_bag }
+	end
+	return { from_bag, "actor_bag", to_bag }
+end
+
+---Returns the game object that holds a loot bag for a transfer: the actor for the actor bags, the bank partner for npc_bag and the shipment box for shipment_bag. Fetched fresh on each call. Returns nil when the object is not loaded.
+---@param inventory_window table the UIInventory window
+---@param bag_name string bag name of the loot window
+---@param trader_id string origin bank trader id of the shipment
+---@return game_object|nil bag_object the object of the bag, nil when not loaded
+local function get_bag_object(inventory_window, bag_name, trader_id)
+	if bag_name == "actor_bag" or bag_name == "actor_equ" then
+		return db.actor
+	end
+	if bag_name == "npc_bag" then
+		return inventory_window:GetPartner()
+	end
+	if bag_name == SHIPMENT_BAG_ID then
+		return get_shipment_box_object(trader_id)
+	end
+	return nil
+end
+
+---Moves one item along the steps of its transfer, one transfer_item per step. The item and the bag objects are fetched again for each step.
+---@param inventory_window table the UIInventory window
+---@param item_id integer id of the item to move
+---@param from_bag string bag the item leaves
+---@param to_bag string bag the item goes to
+---@param trader_id string origin bank trader id of the shipment
+---@return boolean is_moved true when every step ran
+local function transfer_item_along_hops(inventory_window, item_id, from_bag, to_bag, trader_id)
+	local hop_bags = get_transfer_hops(from_bag, to_bag)
+	for hop_index = 1, #hop_bags - 1 do
+		local source_object = get_bag_object(inventory_window, hop_bags[hop_index], trader_id)
+		local destination_object = get_bag_object(inventory_window, hop_bags[hop_index + 1], trader_id)
+		local item_object = level.object_by_id(item_id)
+		if not source_object or not destination_object or not item_object then
+			log_line("~", "shipment move of item %s stopped at step %s, an object is not loaded", tostring(item_id), tostring(hop_index))
+			return false
+		end
+		source_object:transfer_item(item_object, destination_object)
+	end
+	return true
+end
+
+---Shows the items of the shipment box in the shipment container. A full rebuild resets the cells. Otherwise only the added and removed items change. Returns false when the box object is not loaded yet, or when the pane is not active. Runs under pcall through try_sync_shipment_cells.
+---@param inventory_window table the UIInventory window
+---@param full_rebuild boolean true to rebuild all cells, false to change only the cells that differ
+---@return boolean is_synced true when the box object was found and the cells were updated
+local function sync_shipment_cells(inventory_window, full_rebuild)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	local trader_id = get_active_shipment_trader_id(inventory_window)
+	if not shipment_pane or not trader_id then
+		return false
+	end
+	local box_object = get_shipment_box_object(trader_id)
+	if not box_object then
+		return false
+	end
+	local shipment_container = shipment_pane.container
+	if full_rebuild then
+		shipment_container:Reinit(inventory_window:ParseInventory(box_object, false))
+		return true
+	end
+	local wanted_items = inventory_window:ParseInventory(box_object, false, true)
+	local listed_ids = shipment_container.indx_id
+	for item_id, item_object in pairs(wanted_items) do
+		if not listed_ids[item_id] then
+			shipment_container:AddItem(item_object, item_object:section())
+		end
+	end
+	for item_id in pairs(listed_ids) do
+		if not wanted_items[item_id] then
+			shipment_container:RemoveItem_byID(item_id)
+		end
+	end
+	return true
+end
+
+---Syncs the shipment cells and keeps a retry pending while the box object is not loaded. Runs under pcall through the callers.
+---@param inventory_window table the UIInventory window
+---@param full_rebuild boolean true to rebuild all cells
+---@return nil
+local function try_sync_shipment_cells(inventory_window, full_rebuild)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if not shipment_pane then
+		return
+	end
+	if sync_shipment_cells(inventory_window, full_rebuild) then
+		shipment_pane.pending_refresh_until_ms = nil
+	elseif shipment_pane.shipment_on == true and shipment_pane.pending_refresh_until_ms == nil then
+		shipment_pane.pending_refresh_until_ms = time_global() + SHIPMENT_OBJECT_WAIT_MS
+	end
+end
+
+---Retries the shipment cells while the box object is not loaded, for SHIPMENT_OBJECT_WAIT_MS at most. Runs under pcall through finish_update.
+---@param inventory_window table the UIInventory window
+---@return nil
+local function retry_pending_shipment_sync(inventory_window)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if not shipment_pane or shipment_pane.pending_refresh_until_ms == nil then
+		return
+	end
+	if not get_active_shipment_trader_id(inventory_window) then
+		shipment_pane.pending_refresh_until_ms = nil
+		return
+	end
+	if time_global() > shipment_pane.pending_refresh_until_ms then
+		shipment_pane.pending_refresh_until_ms = nil
+		log_line("~", "shipment box has no game object yet, its items show at the next refresh")
+		return
+	end
+	try_sync_shipment_cells(inventory_window, true)
+end
+
+---Runs one item of a shipment move: transfers it along its steps, then updates the weights and the shipment cells. Runs under pcall through the Action_Move wrapper.
+---@param inventory_window table the UIInventory window
+---@param item_id integer id of the item to move
+---@param from_bag string bag the item leaves
+---@param to_bag string bag the item goes to
+---@return nil
+local function run_shipment_item_move(inventory_window, item_id, from_bag, to_bag)
+	local trader_id = get_active_shipment_trader_id(inventory_window)
+	if not trader_id then
+		log_line("~", "shipment move of item %s ignored, the shipment pane is not active", tostring(item_id))
+		return
+	end
+	transfer_item_along_hops(inventory_window, item_id, from_bag, to_bag, trader_id)
+	inventory_window:On_Item_Update()
+	inventory_window:UpdateWeight()
+	try_sync_shipment_cells(inventory_window, false)
+end
+
+---Shows the shipment pane above the bank container of the npc pane, from top to bottom: the header row with the destination dropdown and the Send button, the info row with the weight and fee labels, the shipment container, a separator line, and the bank container, which is shrunk to the rest. The dropdown keeps its XML width and height, because the engine sizes the combo from the XML at init. The script only moves it to the left and top of the header row. The Send button is courier_settings.button_width wide and right-aligned at the right edge of the header row, narrowed when the space left by the dropdown's actual width and SHIPMENT_GAP_PX is smaller. When is_pane_on is false, restores the bank container to its original rectangle and hides every pane control. The original rectangle is read once, before the first shrink. Runs under pcall through the callers.
+---@param inventory_window table the UIInventory window
+---@param is_pane_on boolean true to show the shipment pane, false to restore the bank container
+---@return nil
+local function apply_pane_layout(inventory_window, is_pane_on)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if not shipment_pane then
+		return
+	end
+	local bank_container = inventory_window.CC["npc_bag"]
+	if not is_pane_on then
+		shipment_pane.container:Show(false)
+		shipment_pane.label:Show(false)
+		show_pane_control(shipment_pane.fee_label, false)
+		show_pane_control(shipment_pane.separator, false)
+		show_pane_control(shipment_pane.destination_dropdown, false)
+		show_pane_control(shipment_pane.send_button, false)
+		local original_rect = shipment_pane.original_bag_rect
+		if original_rect then
+			bank_container:AdjustWnd(original_rect.x, original_rect.y, original_rect.width, original_rect.height)
+			bank_container:Scroll_Reinit()
+		end
+		return
+	end
+	if shipment_pane.original_bag_rect == nil then
+		shipment_pane.original_bag_rect = read_container_rect(bank_container)
+	end
+	local pane_layout = compute_pane_layout(shipment_pane.original_bag_rect)
+	bank_container:AdjustWnd(pane_layout.bank.x, pane_layout.bank.y, pane_layout.bank.width, pane_layout.bank.height)
+	bank_container:Scroll_Reinit()
+	if shipment_pane.separator then
+		shipment_pane.separator:SetWndRect(to_frect(pane_layout.separator))
+	end
+	local header_rect = pane_layout.header
+	local dropdown_width = 0
+	if shipment_pane.destination_dropdown then
+		shipment_pane.destination_dropdown:SetWndPos(vector2():set(header_rect.x, header_rect.y))
+		dropdown_width = shipment_pane.destination_dropdown:GetWidth()
+	end
+	local space_for_send_width = header_rect.width - dropdown_width - SHIPMENT_GAP_PX
+	local send_width = math.max(0, math.min(courier_settings.button_width, space_for_send_width))
+	if shipment_pane.send_button then
+		shipment_pane.send_button:SetWndRect(to_frect({
+			x = header_rect.x + header_rect.width - send_width,
+			y = header_rect.y,
+			width = send_width,
+			height = header_rect.height,
+		}))
+	end
+	shipment_pane.label:SetWndRect(to_frect(pane_layout.label))
+	if shipment_pane.fee_label then
+		shipment_pane.fee_label:SetWndRect(to_frect(pane_layout.label))
+	end
+	local shipment_rect = pane_layout.shipment
+	shipment_pane.container:AdjustWnd(shipment_rect.x, shipment_rect.y, shipment_rect.width, shipment_rect.height)
+	shipment_pane.container:Scroll_Reinit()
+	shipment_pane.container:Show(true)
+	shipment_pane.label:Show(true)
+	show_pane_control(shipment_pane.fee_label, true)
+	show_pane_control(shipment_pane.separator, true)
+	show_pane_control(shipment_pane.destination_dropdown, true)
+	show_pane_control(shipment_pane.send_button, true)
+end
+
+---Sets the weight label of the shipment to "Shipment: x.x / cap kg". The text is built with string.format inside pcall, and each failure is logged.
+---@param inventory_window table the UIInventory window
+---@return nil
+local function update_shipment_label(inventory_window)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	local trader_id = get_active_shipment_trader_id(inventory_window)
+	if not shipment_pane or not trader_id then
+		return
+	end
+	local stored_weight_kg = sum_box_weight(get_shipment_box_object(trader_id))
+	local capacity_kg = get_shipment_capacity_kg(trader_id)
+	local format_ok, label_text_or_error = pcall(string.format, game.translate_string(SHIPMENT_WEIGHT_TEXT_ID), string.format("%.1f", stored_weight_kg), tostring(capacity_kg))
+	if not format_ok then
+		log_line("!", "shipment weight text failed: %s", tostring(label_text_or_error))
+		return
+	end
+	local set_ok, set_error = pcall(shipment_pane.label.SetText, shipment_pane.label, label_text_or_error)
+	if not set_ok then
+		log_line("!", "shipment weight label failed: %s", tostring(set_error))
+	end
+end
+
+---Works out the shipment move of a loot move when it involves the shipment: a move from the actor or the bank into the shipment, or a move out of the shipment. A double click has no destination, so a move out of the shipment goes to the actor. Returns nil for every other move and while the shipment pane is not active. Ctrl moves the stack children too, as Action_Move_All does.
+---@param inventory_window table the UIInventory window
+---@param item_or_id game_object|integer the item being moved, or its id
+---@param from_bag string bag the item leaves
+---@param to_bag string|nil bag the item goes to, nil for a double click
+---@return EllionTraderBankingShipmentMove|nil shipment_move the move, nil when it does not involve the shipment
+local function build_shipment_move(inventory_window, item_or_id, from_bag, to_bag)
+	local trader_id = get_active_shipment_trader_id(inventory_window)
+	if not trader_id then
+		return nil
+	end
+	local destination_bag = nil
+	local is_destination_allowed = true
+	if from_bag == SHIPMENT_BAG_ID then
+		destination_bag = to_bag or "actor_bag"
+		is_destination_allowed = destination_bag == "actor_bag" or destination_bag == "npc_bag"
+	elseif to_bag == SHIPMENT_BAG_ID and (from_bag == "actor_bag" or from_bag == "actor_equ" or from_bag == "npc_bag") then
+		destination_bag = SHIPMENT_BAG_ID
+	else
+		return nil
+	end
+	local item_object = get_item_object_of(item_or_id)
+	if not item_object then
+		return nil
+	end
+	local item_ids = { [item_object:id()] = true }
+	local weight_kg = item_object:weight()
+	if inventory_window.holding_ctrl and inventory_window:Cond_Childs(item_object, from_bag) then
+		local cell_info = inventory_window.CC[from_bag]:GetCell_ID(item_object:id())
+		for child_id in pairs(cell_info.childs) do
+			item_ids[child_id] = true
+			local child_object = level.object_by_id(child_id)
+			if child_object then
+				weight_kg = weight_kg + child_object:weight()
+			end
+		end
+	end
+	return {
+		from_bag = from_bag,
+		to_bag = destination_bag,
+		is_destination_allowed = is_destination_allowed,
+		item_ids = item_ids,
+		weight_kg = weight_kg,
+	}
+end
+
+---Returns the weight a bank keeps room for, through ellion_trader_banking.get_reserved_weight_kg. It includes the unsent shipment of the trader. A failing hook counts as 0 and logs "!", so a broken wrapper never blocks the bank. Runs under pcall through check_shipment_move.
+---@param trader_id string specific_character id of the bank trader
+---@return number reserved_weight_kg weight in kg kept free for the bank, 0 when the hook fails
+local function get_bank_reserved_weight_kg(trader_id)
+	local hook_ok, reserved_or_error = pcall(ellion_trader_banking.get_reserved_weight_kg, trader_id)
+	if not hook_ok then
+		log_line("!", "get_reserved_weight_kg failed for trader %s, reserved weight counted as 0: %s", tostring(trader_id), tostring(reserved_or_error))
+		return 0
+	end
+	if type(reserved_or_error) ~= "number" then
+		log_line("!", "get_reserved_weight_kg returned a %s for trader %s, reserved weight counted as 0", type(reserved_or_error), tostring(trader_id))
+		return 0
+	end
+	return reserved_or_error
+end
+
+---Checks a shipment move. A move into the shipment is refused for blocked items, for the shipment cap, and for an actor move that would take the bank over its capacity: the stored weight, the reserved weight and the item count. A move from the shipment to the bank or back is never refused for bank space, because the total does not change. The first failed check shows its message. Runs under pcall through the Cond_Move wrapper.
+---@param inventory_window table the UIInventory window
+---@param shipment_move EllionTraderBankingShipmentMove the move to check
+---@return boolean is_allowed true when the move may go on
+local function check_shipment_move(inventory_window, shipment_move)
+	if not shipment_move.is_destination_allowed then
+		return false
+	end
+	local trader_id = get_active_shipment_trader_id(inventory_window)
+	if not trader_id then
+		return false
+	end
+	if shipment_move.to_bag == SHIPMENT_BAG_ID then
+		for item_id in pairs(shipment_move.item_ids) do
+			local item_object = level.object_by_id(item_id)
+			if item_object then
+				local blocked_text_id = get_blocked_item_text_id(item_object)
+				if blocked_text_id then
+					show_shipment_message(blocked_text_id, nil)
+					return false
+				end
+			end
+		end
+		local capacity_kg = get_shipment_capacity_kg(trader_id)
+		local stored_weight_kg = sum_box_weight(get_shipment_box_object(trader_id))
+		if stored_weight_kg + shipment_move.weight_kg > capacity_kg then
+			show_shipment_message(SHIPMENT_FULL_TEXT_ID, capacity_kg)
+			return false
+		end
+		if shipment_move.from_bag == "actor_bag" or shipment_move.from_bag == "actor_equ" then
+			local bank_object = inventory_window:GetPartner()
+			if not bank_object then
+				return false
+			end
+			local bank_capacity_kg = ellion_trader_banking.get_bank_capacity_kg(bank_object:id())
+			local bank_stored_weight_kg = sum_box_weight(bank_object)
+			local bank_reserved_weight_kg = get_bank_reserved_weight_kg(trader_id)
+			if bank_stored_weight_kg + bank_reserved_weight_kg + shipment_move.weight_kg > bank_capacity_kg then
+				show_shipment_message(SHIPMENT_BANK_FULL_TEXT_ID, bank_capacity_kg)
+				return false
+			end
+		end
+		return true
+	end
+	return true
+end
+
+---Returns the level distance of two bank traders: the difference of their rows. Returns nil when the row of either trader is unknown, so no fee is worked out from a guessed distance.
+---@param origin_trader_id string specific_character id of the origin bank trader
+---@param destination_trader_id string specific_character id of the destination bank trader
+---@return integer|nil level_distance absolute difference of the two rows, nil when a row is unknown
+local function get_known_level_distance(origin_trader_id, destination_trader_id)
+	local origin_row = get_trader_row(origin_trader_id)
+	local destination_row = get_trader_row(destination_trader_id)
+	if origin_row == nil or destination_row == nil then
+		return nil
+	end
+	return math.abs(origin_row - destination_row)
+end
+
+--- Returns the shipping fee of a shipment in RU: fee_base_ru, plus fee_per_kg_ru for each kg of the weight rounded up, plus fee_per_level_ru for each level of distance.
+--- Public and read at use time. Monkey-patch by wrapping it in on_game_start, and call the original once.
+---@param weight_kg number total weight of the shipment in kg
+---@param level_distance integer row distance of the origin and destination banks
+---@return integer fee_ru shipping fee in RU
+function compute_shipment_fee_ru(weight_kg, level_distance)
+	local rounded_weight_kg = math.ceil(weight_kg)
+	return courier_settings.fee_base_ru + courier_settings.fee_per_kg_ru * rounded_weight_kg + courier_settings.fee_per_level_ru * level_distance
+end
+
+--- Returns the transit time of a shipment in in-game hours: transit_base_hours, plus transit_per_level_hours for each level of distance.
+--- Public and read at use time. Monkey-patch by wrapping it in on_game_start, and call the original once.
+---@param level_distance integer row distance of the origin and destination banks
+---@return number transit_hours transit time in in-game hours
+function compute_transit_hours(level_distance)
+	return courier_settings.transit_base_hours + courier_settings.transit_per_level_hours * level_distance
+end
+
+--- Returns true when a bank trader may receive a shipment from an origin bank trader. This is the destination filter of the courier dropdown.
+--- A destination is valid only when all of these hold: it is not the origin; the actor owns its bank; its server object is found and alive (nil fails closed);
+--- both traders have a known row; both have a faction, and the faction is the origin faction or not an enemy of it; the actor's goodwill with its faction is above DESTINATION_MIN_GOODWILL.
+--- Public and monkey-patchable. Wrap it in on_game_start, call the original once and combine the results, for example:
+--- local original_is_valid_destination = is_valid_destination
+--- function is_valid_destination(origin_trader_id, destination_trader_id)
+---   return original_is_valid_destination(origin_trader_id, destination_trader_id) and my_extra_check(destination_trader_id)
+--- end
+---@param origin_trader_id string specific_character id of the origin bank trader
+---@param destination_trader_id string specific_character id of the candidate destination bank trader
+---@return boolean is_valid true when the candidate may receive the shipment
+function is_valid_destination(origin_trader_id, destination_trader_id)
+	if destination_trader_id == origin_trader_id then
+		return false
+	end
+	if ellion_trader_banking.is_bank_owned(destination_trader_id) ~= true then
+		return false
+	end
+	if ellion_trader_banking.is_bank_trader_alive(destination_trader_id) ~= true then
+		return false
+	end
+	if get_known_level_distance(origin_trader_id, destination_trader_id) == nil then
+		return false
+	end
+	local origin_faction = ellion_trader_banking.bank_trader_factions[origin_trader_id]
+	local destination_faction = ellion_trader_banking.bank_trader_factions[destination_trader_id]
+	if origin_faction == nil or destination_faction == nil then
+		return false
+	end
+	if origin_faction ~= destination_faction and game_relations.is_factions_enemies(origin_faction, destination_faction) then
+		return false
+	end
+	return ellion_trader_banking.get_faction_goodwill(destination_faction) > DESTINATION_MIN_GOODWILL
+end
+
+---Returns why a bank trader is not a valid destination from an origin, with the same checks in the same order as is_valid_destination. Returns nil when the destination is valid.
+---Diagnostics only, used by the empty-list log of refresh_destination_dropdown. is_valid_destination stays the authority, so keep both in step when a check changes.
+---@param origin_trader_id string specific_character id of the origin bank trader
+---@param destination_trader_id string specific_character id of the candidate destination bank trader
+---@return string|nil rejection_reason short reason the destination is rejected, nil when it is valid
+local function get_destination_rejection_reason(origin_trader_id, destination_trader_id)
+	if destination_trader_id == origin_trader_id then
+		return "destination is the origin trader"
+	end
+	if ellion_trader_banking.is_bank_owned(destination_trader_id) ~= true then
+		return string.format("bank of destination trader %s is not owned by the actor", tostring(destination_trader_id))
+	end
+	local alive_state = ellion_trader_banking.is_bank_trader_alive(destination_trader_id)
+	if alive_state ~= true then
+		return string.format("alive state of destination trader %s is %s (false or nil = server object not found)", tostring(destination_trader_id), tostring(alive_state))
+	end
+	if get_known_level_distance(origin_trader_id, destination_trader_id) == nil then
+		if get_trader_row(origin_trader_id) == nil then
+			return string.format("level row unknown for origin trader %s (level %s)", tostring(origin_trader_id), tostring(bank_trader_levels[origin_trader_id]))
+		end
+		return string.format("level row unknown for destination trader %s (level %s)", tostring(destination_trader_id), tostring(bank_trader_levels[destination_trader_id]))
+	end
+	local origin_faction = ellion_trader_banking.bank_trader_factions[origin_trader_id]
+	local destination_faction = ellion_trader_banking.bank_trader_factions[destination_trader_id]
+	if origin_faction == nil then
+		return string.format("missing faction entry for origin trader %s", tostring(origin_trader_id))
+	end
+	if destination_faction == nil then
+		return string.format("missing faction entry for destination trader %s", tostring(destination_trader_id))
+	end
+	if origin_faction ~= destination_faction and game_relations.is_factions_enemies(origin_faction, destination_faction) then
+		return string.format("origin faction %s and destination faction %s are enemies", tostring(origin_faction), tostring(destination_faction))
+	end
+	local destination_goodwill = ellion_trader_banking.get_faction_goodwill(destination_faction)
+	if destination_goodwill > DESTINATION_MIN_GOODWILL then
+		return nil
+	end
+	return string.format("goodwill with destination faction %s is %s, needs above %s", tostring(destination_faction), tostring(destination_goodwill), tostring(DESTINATION_MIN_GOODWILL))
+end
+
+---Orders two destinations by level distance, then by name, then by trader id, so the order is stable.
+---@param first_destination EllionTraderBankingDestination first destination
+---@param second_destination EllionTraderBankingDestination second destination
+---@return boolean is_before true when the first destination sorts before the second
+local function is_destination_before(first_destination, second_destination)
+	if first_destination.level_distance ~= second_destination.level_distance then
+		return first_destination.level_distance < second_destination.level_distance
+	end
+	if first_destination.name ~= second_destination.name then
+		return first_destination.name < second_destination.name
+	end
+	return first_destination.trader_id < second_destination.trader_id
+end
+
+---Returns the ids of the bank traders that may receive a shipment from the origin, sorted by level distance and then by name. Every candidate passes is_valid_destination.
+---@param origin_trader_id string specific_character id of the origin bank trader
+---@return string[] destination_trader_ids sorted ids of the valid destinations, empty when there are none
+local function get_destination_trader_ids(origin_trader_id)
+	local destination_records = {}
+	for candidate_trader_id in pairs(ellion_trader_banking.bank_traders) do
+		if is_valid_destination(origin_trader_id, candidate_trader_id) then
+			destination_records[#destination_records + 1] = {
+				trader_id = candidate_trader_id,
+				name = read_trader_display(candidate_trader_id),
+				level_distance = get_known_level_distance(origin_trader_id, candidate_trader_id),
+			}
+		end
+	end
+	table.sort(destination_records, is_destination_before)
+	local destination_trader_ids = {}
+	for record_index, destination_record in ipairs(destination_records) do
+		destination_trader_ids[record_index] = destination_record.trader_id
+	end
+	return destination_trader_ids
+end
+
+---Returns the dropdown text of one destination: "trader name, location (N h)", where N is the transit time. The text is built with string.format inside pcall. A failure is logged and the trader name is returned.
+---@param origin_trader_id string specific_character id of the origin bank trader
+---@param destination_trader_id string specific_character id of the valid destination bank trader
+---@return string entry_text text of the dropdown entry
+local function build_destination_entry_text(origin_trader_id, destination_trader_id)
+	local destination_name = read_trader_display(destination_trader_id)
+	local location_text = game.translate_string(bank_trader_levels[destination_trader_id])
+	local transit_hours = compute_transit_hours(get_known_level_distance(origin_trader_id, destination_trader_id))
+	local format_ok, entry_text_or_error = pcall(string.format, game.translate_string(DESTINATION_ENTRY_TEXT_ID), destination_name, location_text, tostring(transit_hours))
+	if not format_ok then
+		log_line("!", "destination entry text of trader %s failed: %s", tostring(destination_trader_id), tostring(entry_text_or_error))
+		return destination_name
+	end
+	return entry_text_or_error
+end
+
+---Returns the fee, transit time and weight of the selected destination at the current shipment weight. Returns nil, and so fails closed, when there is no active shipment, no selected destination, the destination is no longer valid, or the shipment box object is not loaded.
+---@param inventory_window table the UIInventory window
+---@return EllionTraderBankingShipmentQuote|nil quote the quote of the selected destination, nil when there is none
+local function get_selected_shipment_quote(inventory_window)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	local origin_trader_id = get_active_shipment_trader_id(inventory_window)
+	if not shipment_pane or not origin_trader_id or shipment_pane.selected_destination_id == nil then
+		return nil
+	end
+	local destination_trader_id = shipment_pane.selected_destination_id
+	if not is_valid_destination(origin_trader_id, destination_trader_id) then
+		return nil
+	end
+	local box_object = get_shipment_box_object(origin_trader_id)
+	if not box_object then
+		return nil
+	end
+	local level_distance = get_known_level_distance(origin_trader_id, destination_trader_id)
+	if level_distance == nil then
+		return nil
+	end
+	local weight_kg = sum_box_weight(box_object)
+	return {
+		fee_ru = compute_shipment_fee_ru(weight_kg, level_distance),
+		transit_hours = compute_transit_hours(level_distance),
+		weight_kg = weight_kg,
+	}
+end
+
+---Returns where a transit box goes for a bank trader: the trader's position raised BOX_RAISE_METERS, with the vertex ids of the trader's server object. Returns nil when the server object is not found.
+---@param trader_id string specific_character id of the bank trader
+---@return vector|nil box_position position of the box, nil when the server object is not found
+---@return integer|nil box_level_vertex_id level vertex id of the box, nil when the server object is not found
+---@return integer|nil box_game_vertex_id game vertex id of the box, nil when the server object is not found
+local function get_trader_box_placement(trader_id)
+	local trader_object_id = ellion_trader_banking.get_bank_trader_server_object_id(trader_id)
+	local trader_server_object = trader_object_id and alife_object(trader_object_id)
+	if not trader_server_object then
+		return nil, nil, nil
+	end
+	local box_position = vec_set(trader_server_object.position)
+	box_position.y = box_position.y + BOX_RAISE_METERS
+	return box_position, trader_server_object.m_level_vertex_id, trader_server_object.m_game_vertex_id
+end
+
+---Returns the shipment record of an origin trader that is loading, in transit or returning, or nil when none is underway.
+---@param origin_trader_id string specific_character id of the origin bank trader
+---@return EllionTraderBankingShipment|nil underway_record the shipment underway from that origin, nil when none
+local function get_underway_shipment(origin_trader_id)
+	for _, shipment_record in pairs(courier_data.shipments) do
+		if shipment_record.origin_id == origin_trader_id and UNDERWAY_SHIPMENT_STATUSES[shipment_record.status] == true then
+			return shipment_record
+		end
+	end
+	return nil
+end
+
+---Returns true when a shipment from the origin bank trader is loading, in transit or returning. One shipment per origin is underway at a time.
+---@param origin_trader_id string specific_character id of the origin bank trader
+---@return boolean is_underway true when a shipment from that origin is underway
+local function has_shipment_underway(origin_trader_id)
+	return get_underway_shipment(origin_trader_id) ~= nil
+end
+
+---Returns how many items a box holds. Nothing is moved.
+---@param box_object game_object the box, loaded
+---@return integer item_count number of items stored in the box
+local function count_box_items(box_object)
+	local item_count = 0
+	---Counts one stored item.
+	---@param box_owner game_object the box, passed by iterate_inventory_box
+	---@param stored_item game_object an item stored in the box
+	---@return nil
+	local function count_stored_item(box_owner, stored_item)
+		item_count = item_count + 1
+	end
+	box_object:iterate_inventory_box(count_stored_item)
+	return item_count
+end
+
+---Collects the ids of the items stored in a box. Only collects: nothing is moved or released.
+---@param box_object game_object the box, loaded
+---@return integer[] item_ids ids of the stored items
+local function collect_box_item_ids(box_object)
+	local item_ids = {}
+	---Adds the id of one stored item to the list.
+	---@param box_owner game_object the box, passed by iterate_inventory_box
+	---@param stored_item game_object an item stored in the box
+	---@return nil
+	local function collect_stored_item_id(box_owner, stored_item)
+		item_ids[#item_ids + 1] = stored_item:id()
+	end
+	box_object:iterate_inventory_box(collect_stored_item_id)
+	return item_ids
+end
+
+---Moves one item from a box to another box through the actor: the source box to the actor, then the actor to the destination box. Boxes can't pass items to each other directly. The objects are fetched fresh for each step. Logs and returns false when an object is not loaded.
+---@param item_id integer id of the item to move
+---@param source_box_id integer id of the box the item leaves
+---@param destination_box_id integer id of the box the item goes to
+---@return boolean is_moved true when both steps ran
+local function move_item_between_boxes(item_id, source_box_id, destination_box_id)
+	local source_box_object = level.object_by_id(source_box_id)
+	local item_object = level.object_by_id(item_id)
+	if not source_box_object or not item_object or not db.actor then
+		log_line("~", "move of item %s out of box %s stopped, an object is not loaded", tostring(item_id), tostring(source_box_id))
+		return false
+	end
+	source_box_object:transfer_item(item_object, db.actor)
+	local destination_box_object = level.object_by_id(destination_box_id)
+	local item_on_actor = level.object_by_id(item_id)
+	if not destination_box_object or not item_on_actor then
+		log_line("!", "item %s is with the actor and box %s is not loaded, the item stays with the actor", tostring(item_id), tostring(destination_box_id))
+		return false
+	end
+	db.actor:transfer_item(item_on_actor, destination_box_object)
+	return true
+end
+
+---Moves every item of the source box into the destination box, one item at a time through the actor. Collects the ids first. Returns false, and stops, when the source box is not loaded or an item could not move.
+---@param source_box_id integer id of the box the items leave
+---@param destination_box_id integer id of the box the items go to
+---@return boolean is_done true when every item moved
+local function move_items_between_boxes(source_box_id, destination_box_id)
+	local source_box_object = level.object_by_id(source_box_id)
+	if not source_box_object then
+		return false
+	end
+	for _, item_id in ipairs(collect_box_item_ids(source_box_object)) do
+		if not move_item_between_boxes(item_id, source_box_id, destination_box_id) then
+			return false
+		end
+	end
+	return true
+end
+
+---Returns true only when a bank trader is known to be alive. A missing server object counts as not alive.
+---@param trader_id string specific_character id of the bank trader
+---@return boolean is_alive true when the trader is known to be alive
+local function is_trader_known_alive(trader_id)
+	return ellion_trader_banking.is_bank_trader_alive(trader_id) == true
+end
+
+---Returns the transit time of a shipment in whole in-game hours, rounded up. Returns 0 with a warning when a row is unknown; records are only made for known rows.
+---@param shipment_record EllionTraderBankingShipment the shipment record
+---@return integer transit_hours whole in-game hours of the transit
+local function get_record_transit_hours(shipment_record)
+	local level_distance = get_known_level_distance(shipment_record.origin_id, shipment_record.destination_id)
+	if level_distance == nil then
+		log_line("~", "transit time of shipment %s is unknown, using 0 hours", tostring(shipment_record.transit_box_id))
+		return 0
+	end
+	return math.ceil(compute_transit_hours(level_distance))
+end
+
+---Returns the whole in-game hours left until a clock, rounded up. Returns 0 when the clock has passed.
+---@param target_clock EllionTraderBankingClock clock table of the time that is waited for
+---@param now_game_time userdata CTime of the current game time
+---@return integer hours_left whole hours left, 0 when the time has passed
+local function get_hours_left(target_clock, now_game_time)
+	local seconds_left = clock_table_to_game_time(target_clock):diffSec(now_game_time)
+	if seconds_left <= 0 then
+		return 0
+	end
+	return math.ceil(seconds_left / SECONDS_PER_HOUR)
+end
+
+---Returns the clock table of the time transit_hours after now. The hours are whole, as a CTime duration takes them.
+---@param now_game_time userdata CTime of the current game time
+---@param transit_hours integer whole in-game hours to add
+---@return EllionTraderBankingClock arrival_clock clock table of the arrival time
+local function get_clock_after_hours(now_game_time, transit_hours)
+	local hours_duration = game.CTime()
+	hours_duration:setHMSms(transit_hours, 0, 0, 0)
+	return game_time_to_clock_table(now_game_time + hours_duration)
+end
+
+---Returns true when a saved transit box id is still a transit box on the server.
+---@param box_id integer id of the transit box server object
+---@return boolean is_valid true when the server object exists, is a box and has the transit box section
+local function is_saved_transit_box_valid(box_id)
+	local saved_box = alife_object(box_id)
+	return saved_box ~= nil and IsInvbox(nil, saved_box:clsid()) and saved_box:section_name() == TRANSIT_BOX_SECTION
+end
+
+---Runs one tick of a send. Moves the items of the shipment box into the transit box. Once the shipment box is empty and the transit box holds every item, teleports the transit box to the destination trader and starts the transit. The objects are fetched fresh on each tick. Returns false to run again, true when the send is over.
+---@param transit_box_id integer id of the transit box, which is the key of the shipment record
+---@param deadline_ms number time_global value after which the send gives up
+---@return boolean is_finished true when the send is over, false to run again
+local function run_send_event_tick(transit_box_id, deadline_ms)
+	local shipment_record = courier_data.shipments[transit_box_id]
+	if shipment_record == nil or shipment_record.status ~= "loading" then
+		return true
+	end
+	if time_global() > deadline_ms then
+		log_line("!", "shipment %s did not leave before the timeout, it stays loading and is retried", tostring(transit_box_id))
+		return true
+	end
+	local shipment_box_id = get_shipment_box_id(shipment_record.origin_id, false)
+	if shipment_box_id == nil or level.object_by_id(transit_box_id) == nil or level.object_by_id(shipment_box_id) == nil then
+		return false
+	end
+	if not move_items_between_boxes(shipment_box_id, transit_box_id) then
+		return false
+	end
+	local shipment_box_object = level.object_by_id(shipment_box_id)
+	local transit_box_object = level.object_by_id(transit_box_id)
+	if shipment_box_object == nil or transit_box_object == nil then
+		return false
+	end
+	if count_box_items(shipment_box_object) > 0 or count_box_items(transit_box_object) ~= shipment_record.item_count then
+		return false
+	end
+	local placement_position, placement_level_vertex_id, placement_game_vertex_id = get_trader_box_placement(shipment_record.destination_id)
+	if placement_position == nil then
+		log_line("~", "shipment %s waits, destination trader %s has no server object", tostring(transit_box_id), tostring(shipment_record.destination_id))
+		return false
+	end
+	alife():teleport_object(transit_box_id, placement_game_vertex_id, placement_level_vertex_id, placement_position)
+	force_box_online(transit_box_id)
+	local now_game_time = game.get_game_time()
+	shipment_record.departure_clock = game_time_to_clock_table(now_game_time)
+	shipment_record.arrival_clock = get_clock_after_hours(now_game_time, get_record_transit_hours(shipment_record))
+	shipment_record.status = "in_transit"
+	log_line(nil, "shipment %s left for trader %s with %s items", tostring(transit_box_id), tostring(shipment_record.destination_id), tostring(shipment_record.item_count))
+	return true
+end
+
+---Runs one tick of a delivery. Moves the items of the transit box into the bank box of the target trader: the destination for an arrived shipment, the origin for a returned one. Once the transit box is empty it is released and its record removed. Objects are fetched fresh on each tick. Returns false to run again, true when the delivery is over.
+---@param transit_box_id integer id of the transit box, which is the key of the shipment record
+---@param deadline_ms number time_global value after which the delivery gives up
+---@return boolean is_finished true when the delivery is over, false to run again
+local function run_deliver_event_tick(transit_box_id, deadline_ms)
+	local shipment_record = courier_data.shipments[transit_box_id]
+	if shipment_record == nil or (shipment_record.status ~= "arrived" and shipment_record.status ~= "returned") then
+		return true
+	end
+	if time_global() > deadline_ms then
+		log_line("!", "delivery of shipment %s timed out, the items stay in the transit box and it is retried", tostring(transit_box_id))
+		return true
+	end
+	local target_trader_id = shipment_record.destination_id
+	if shipment_record.status == "returned" then
+		target_trader_id = shipment_record.origin_id
+	end
+	local bank_box_id = ellion_trader_banking.get_bank_box_id(target_trader_id, true)
+	if bank_box_id == nil or level.object_by_id(transit_box_id) == nil or level.object_by_id(bank_box_id) == nil then
+		return false
+	end
+	if not move_items_between_boxes(transit_box_id, bank_box_id) then
+		return false
+	end
+	local transit_box_object = level.object_by_id(transit_box_id)
+	if transit_box_object == nil or count_box_items(transit_box_object) > 0 then
+		return false
+	end
+	local transit_server_object = alife_object(transit_box_id)
+	if transit_server_object then
+		alife_release(transit_server_object)
+	end
+	courier_data.shipments[transit_box_id] = nil
+	blocked_return_warned_ids[transit_box_id] = nil
+	log_line(nil, "shipment %s delivered to bank of trader %s", tostring(transit_box_id), tostring(target_trader_id))
+	return true
+end
+
+---Time event body wrapper of a send or a delivery. Runs the body under pcall: an error logs "!" and ends the event. An event that is not finished is armed again after SHIPMENT_EVENT.tick_seconds.
+---@param event_id string unique time event id of the send or delivery
+---@param body_function fun(transit_box_id: integer, deadline_ms: number): boolean the body to run, run_send_event_tick or run_deliver_event_tick
+---@param transit_box_id integer id of the transit box, passed by CreateTimeEvent
+---@param deadline_ms number time_global value after which the event gives up, passed by CreateTimeEvent
+---@return boolean is_finished true when the event is over
+local function on_shipment_event_tick(event_id, body_function, transit_box_id, deadline_ms)
+	local body_ok, finished_or_error = pcall(body_function, transit_box_id, deadline_ms)
+	if not body_ok then
+		log_line("!", "shipment event %s failed: %s", event_id, tostring(finished_or_error))
+		return true
+	end
+	if finished_or_error == true then
+		return true
+	end
+	ResetTimeEvent(SHIPMENT_EVENT.group, event_id, SHIPMENT_EVENT.tick_seconds)
+	return false
+end
+
+---Starts a send or a delivery as a time event. CreateTimeEvent keeps an event that is already queued under the same id, so calling this again is harmless.
+---@param event_id string unique time event id, prefixed with the send or deliver prefix
+---@param body_function fun(transit_box_id: integer, deadline_ms: number): boolean run_send_event_tick or run_deliver_event_tick
+---@param transit_box_id integer id of the transit box of the shipment
+---@return nil
+local function start_shipment_event(event_id, body_function, transit_box_id)
+	CreateTimeEvent(SHIPMENT_EVENT.group, event_id, 0, on_shipment_event_tick, event_id, body_function, transit_box_id, time_global() + SHIPMENT_EVENT.timeout_ms)
+end
+
+---Returns the trader whose bank box receives the items of a shipment: the destination when arrived, the origin when returned.
+---@param shipment_record EllionTraderBankingShipment the shipment record
+---@return string target_trader_id specific_character id of the bank trader that receives the items
+local function get_delivery_target_id(shipment_record)
+	if shipment_record.status == "returned" then
+		return shipment_record.origin_id
+	end
+	return shipment_record.destination_id
+end
+
+---Sends a shipment back to its origin: teleports the transit box to the origin trader, sets the status to returning and sends the return PDA from the origin when the origin is known to be alive. Logs and retries later when the origin has no server object. Runs under run_guarded through check_shipment_arrival.
+---@param shipment_record EllionTraderBankingShipment the shipment in transit to a destination that is dead or hostile
+---@param return_reason string "dead" or "hostile"
+---@param now_game_time userdata CTime of the current game time
+---@return nil
+local function begin_shipment_return(shipment_record, return_reason, now_game_time)
+	local placement_position, placement_level_vertex_id, placement_game_vertex_id = get_trader_box_placement(shipment_record.origin_id)
+	if placement_position == nil then
+		log_line("~", "shipment %s waits to return, origin trader %s has no server object", tostring(shipment_record.transit_box_id), tostring(shipment_record.origin_id))
+		return
+	end
+	alife():teleport_object(shipment_record.transit_box_id, placement_game_vertex_id, placement_level_vertex_id, placement_position)
+	force_box_online(shipment_record.transit_box_id)
+	shipment_record.departure_clock = game_time_to_clock_table(now_game_time)
+	shipment_record.arrival_clock = get_clock_after_hours(now_game_time, get_record_transit_hours(shipment_record))
+	shipment_record.status = "returning"
+	shipment_record.return_reason = return_reason
+	log_line(nil, "shipment %s returns to trader %s, reason %s", tostring(shipment_record.transit_box_id), tostring(shipment_record.origin_id), tostring(return_reason))
+	if is_trader_known_alive(shipment_record.origin_id) then
+		local destination_name = read_trader_display(shipment_record.destination_id)
+		local return_text_id = SHIPMENT_TEXT_IDS.return_dead_pda
+		if return_reason == "hostile" then
+			return_text_id = SHIPMENT_TEXT_IDS.return_hostile_pda
+		end
+		send_courier_news(shipment_record.origin_id, return_text_id, destination_name)
+	end
+end
+
+---Checks one shipment record against the clock. An in-transit shipment that has arrived is marked arrived, with the arrival PDA from the destination, or is returned when the destination is dead or no longer a valid destination. A returning shipment that has arrived is marked returned, with the returned PDA from the origin when it is alive. Other cases wait. Runs under run_guarded through process_shipment_arrivals.
+---@param shipment_record EllionTraderBankingShipment the shipment record to check
+---@param now_game_time userdata CTime of the current game time
+---@return nil
+local function check_shipment_arrival(shipment_record, now_game_time)
+	if shipment_record.arrival_clock == nil then
+		return
+	end
+	if now_game_time:diffSec(clock_table_to_game_time(shipment_record.arrival_clock)) < 0 then
+		return
+	end
+	if shipment_record.status == "in_transit" then
+		if ellion_trader_banking.is_bank_trader_alive(shipment_record.destination_id) ~= true then
+			begin_shipment_return(shipment_record, "dead", now_game_time)
+		elseif not is_valid_destination(shipment_record.origin_id, shipment_record.destination_id) then
+			begin_shipment_return(shipment_record, "hostile", now_game_time)
+		else
+			shipment_record.status = "arrived"
+			local origin_name = read_trader_display(shipment_record.origin_id)
+			send_courier_news(shipment_record.destination_id, SHIPMENT_TEXT_IDS.arrival_pda, origin_name)
+			log_line(nil, "shipment %s arrived at trader %s", tostring(shipment_record.transit_box_id), tostring(shipment_record.destination_id))
+		end
+	elseif shipment_record.status == "returning" then
+		shipment_record.status = "returned"
+		if is_trader_known_alive(shipment_record.origin_id) then
+			send_courier_news(shipment_record.origin_id, SHIPMENT_TEXT_IDS.returned_pda)
+		end
+		log_line(nil, "shipment %s returned to trader %s", tostring(shipment_record.transit_box_id), tostring(shipment_record.origin_id))
+	end
+end
+
+---Checks every shipment record against the clock. Each record runs under run_guarded, so one failure does not stop the others. Runs from run_periodic_check, so it is throttled by the courier check interval.
+---@param now_game_time userdata CTime of the current game time
+---@return nil
+function process_shipment_arrivals(now_game_time)
+	for transit_box_id, shipment_record in pairs(courier_data.shipments) do
+		run_guarded("shipment check of " .. tostring(transit_box_id), check_shipment_arrival, shipment_record, now_game_time)
+	end
+end
+
+---Retries the send of one loading shipment once its transit box and shipment box are both loaded. Runs under run_guarded through run_shipment_poll.
+---@param transit_box_id integer id of the transit box, which is the key of the shipment record
+---@param shipment_record EllionTraderBankingShipment the loading shipment record
+---@return nil
+local function try_start_send(transit_box_id, shipment_record)
+	local shipment_box_id = get_shipment_box_id(shipment_record.origin_id, false)
+	if shipment_box_id == nil or level.object_by_id(transit_box_id) == nil or level.object_by_id(shipment_box_id) == nil then
+		return
+	end
+	start_shipment_event(SHIPMENT_EVENT.send_prefix .. tostring(transit_box_id), run_send_event_tick, transit_box_id)
+end
+
+---Starts the delivery of one arrived or returned shipment once its transit box and its target bank box are both loaded. A returned shipment waits, and is logged once, while its origin trader is not known to be alive. Runs under run_guarded through run_shipment_poll.
+---@param transit_box_id integer id of the transit box, which is the key of the shipment record
+---@param shipment_record EllionTraderBankingShipment the arrived or returned shipment record
+---@return nil
+local function try_start_delivery(transit_box_id, shipment_record)
+	local target_trader_id = get_delivery_target_id(shipment_record)
+	if shipment_record.status == "returned" and not is_trader_known_alive(target_trader_id) then
+		if not blocked_return_warned_ids[transit_box_id] then
+			blocked_return_warned_ids[transit_box_id] = true
+			log_line("~", "shipment %s waits in its transit box, origin trader %s is not known to be alive", tostring(transit_box_id), tostring(target_trader_id))
+		end
+		return
+	end
+	local bank_box_id = ellion_trader_banking.get_bank_box_id(target_trader_id, true)
+	if bank_box_id == nil or level.object_by_id(transit_box_id) == nil or level.object_by_id(bank_box_id) == nil then
+		return
+	end
+	start_shipment_event(SHIPMENT_EVENT.deliver_prefix .. tostring(transit_box_id), run_deliver_event_tick, transit_box_id)
+end
+
+---Runs the shipment work of the poll. Retries the send of every loading shipment whose boxes are loaded. Starts the delivery of arrived and returned shipments whose boxes are loaded, but only while the HUD is free, so no item moves under an open window. Each record runs under run_guarded. Runs from on_actor_update, which is throttled to POLL_REAL_INTERVAL_MS.
+---@return nil
+function run_shipment_poll()
+	local is_hud_free = actor_menu.is_hud_free()
+	for transit_box_id, shipment_record in pairs(courier_data.shipments) do
+		if shipment_record.status == "loading" then
+			run_guarded("shipment send retry of " .. tostring(transit_box_id), try_start_send, transit_box_id, shipment_record)
+		elseif is_hud_free and (shipment_record.status == "arrived" or shipment_record.status == "returned") then
+			run_guarded("shipment delivery of " .. tostring(transit_box_id), try_start_delivery, transit_box_id, shipment_record)
+		end
+	end
+end
+
+---Sets the text of a UI control under pcall. A failure is logged with "!" and is never passed over silently.
+---@param control table UI control with a SetText method
+---@param text string text to set
+---@param control_name string name of the control, used in the log line
+---@return nil
+local function set_control_text(control, text, control_name)
+	local set_ok, set_error = pcall(control.SetText, control, text)
+	if not set_ok then
+		log_line("!", "%s text failed: %s", control_name, tostring(set_error))
+	end
+end
+
+---Sets the fee label of the shipment pane to "Fee: N RU, N h" for the selected destination at the current weight. The label is empty when there is no quote. Runs under run_guarded through update_shipment_info.
+---@param inventory_window table the UIInventory window
+---@return nil
+local function update_fee_label(inventory_window)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if not shipment_pane or not shipment_pane.fee_label then
+		return
+	end
+	local quote = get_selected_shipment_quote(inventory_window)
+	local fee_text = ""
+	if quote ~= nil then
+		local format_ok, fee_text_or_error = pcall(string.format, game.translate_string(FEE_ETA_TEXT_ID), tostring(quote.fee_ru), tostring(quote.transit_hours))
+		if format_ok then
+			fee_text = fee_text_or_error
+		else
+			log_line("!", "shipment fee text failed: %s", tostring(fee_text_or_error))
+		end
+	end
+	set_control_text(shipment_pane.fee_label, fee_text, "shipment fee label")
+end
+
+---Enables the Send button only when the shipment has a weight above 0 kg, the selected destination is still valid, the shipment box object is loaded, the actor has the money for the fee and no shipment from this origin is underway. Runs under run_guarded through update_shipment_info.
+---@param inventory_window table the UIInventory window
+---@return nil
+local function update_send_state(inventory_window)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if not shipment_pane or not shipment_pane.send_button then
+		return
+	end
+	local quote = get_selected_shipment_quote(inventory_window)
+	local actor_money = 0
+	if db.actor then
+		actor_money = db.actor:money()
+	end
+	local origin_trader_id = get_active_shipment_trader_id(inventory_window)
+	local is_underway = origin_trader_id ~= nil and has_shipment_underway(origin_trader_id)
+	local can_send = quote ~= nil and quote.weight_kg > 0 and actor_money >= quote.fee_ru and not is_underway
+	local enable_ok, enable_error = pcall(shipment_pane.send_button.Enable, shipment_pane.send_button, can_send)
+	if not enable_ok then
+		log_line("!", "shipment send button enable failed: %s", tostring(enable_error))
+	end
+end
+
+---Updates the fee label and the Send state of the shipment pane. Called wherever the weight label is updated and when the destination changes. Each part runs under run_guarded, so one failure does not stop the other.
+---@param inventory_window table the UIInventory window
+---@return nil
+local function update_shipment_info(inventory_window)
+	run_guarded("shipment fee label update", update_fee_label, inventory_window)
+	run_guarded("shipment send state update", update_send_state, inventory_window)
+end
+
+---Rebuilds the destination dropdown of the shipment pane from the valid destinations of the active origin bank. The previously selected destination is kept when it is still valid, else the first one is selected. With no destination the dropdown shows the no-bank text and is disabled. Runs under run_guarded through toggle_shipment_pane.
+---@param inventory_window table the UIInventory window
+---@return nil
+local function refresh_destination_dropdown(inventory_window)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	local destination_dropdown = shipment_pane and shipment_pane.destination_dropdown
+	local origin_trader_id = get_active_shipment_trader_id(inventory_window)
+	if not destination_dropdown or not origin_trader_id then
+		return
+	end
+	local previously_selected_id = shipment_pane.selected_destination_id
+	local destination_trader_ids = get_destination_trader_ids(origin_trader_id)
+	shipment_pane.destination_ids = destination_trader_ids
+	destination_dropdown:ClearList()
+	if #destination_trader_ids == 0 then
+		shipment_pane.selected_destination_id = nil
+		for candidate_trader_id in pairs(ellion_trader_banking.bank_traders) do
+			if candidate_trader_id ~= origin_trader_id then
+				local rejection_reason = get_destination_rejection_reason(origin_trader_id, candidate_trader_id)
+				log_line("~", "destination %s rejected for origin %s: %s", tostring(candidate_trader_id), tostring(origin_trader_id), tostring(rejection_reason or "passes the reason checks, but is_valid_destination rejected it"))
+			end
+		end
+		set_control_text(destination_dropdown, game.translate_string(DESTINATION_NONE_TEXT_ID), "shipment destination dropdown")
+		destination_dropdown:Enable(false)
+		return
+	end
+	local entry_texts = {}
+	local selected_index = 1
+	for entry_index, destination_trader_id in ipairs(destination_trader_ids) do
+		entry_texts[entry_index] = build_destination_entry_text(origin_trader_id, destination_trader_id)
+		destination_dropdown:AddItem(entry_texts[entry_index], entry_index)
+		if destination_trader_id == previously_selected_id then
+			selected_index = entry_index
+		end
+	end
+	destination_dropdown:SetCurrentID(selected_index)
+	set_control_text(destination_dropdown, entry_texts[selected_index], "shipment destination dropdown")
+	destination_dropdown:Enable(true)
+	shipment_pane.selected_destination_id = destination_trader_ids[selected_index]
+end
+
+---Stores the destination picked in the dropdown in the shipment pane, then updates the info row and the Send state. Runs under run_guarded through on_destination_selected.
+---@param clicked_window table the UIInventory window that owns the dropdown
+---@return nil
+local function run_destination_selected(clicked_window)
+	local shipment_pane = clicked_window.ellion_courier_shipment_pane
+	if not shipment_pane or not shipment_pane.destination_dropdown then
+		return
+	end
+	local selected_index = shipment_pane.destination_dropdown:CurrentID()
+	shipment_pane.selected_destination_id = shipment_pane.destination_ids[selected_index]
+	update_shipment_info(clicked_window)
+end
+
+---Engine select callback of the destination dropdown. The body is pcall-guarded so a failure never reaches the game.
+---@param clicked_window table the UIInventory window that owns the dropdown
+---@return nil
+local function on_destination_selected(clicked_window)
+	run_guarded("destination selection", run_destination_selected, clicked_window)
+end
+
+---Creates the destination dropdown of the shipment pane from the private layout parser and registers its select callback on the loot window. The dropdown starts hidden. Logs and returns nil when it can't be created.
+---@param pane_xml table CScriptXmlInit parser with ui_ellion_trader_banking_courier.xml loaded
+---@param inventory_window table the UIInventory window
+---@return table|nil destination_dropdown the new dropdown, nil when it could not be created
+local function create_destination_dropdown(pane_xml, inventory_window)
+	local init_ok, destination_dropdown = pcall(pane_xml.InitComboBox, pane_xml, SHIPMENT_DESTINATION_XML_PATH, inventory_window.npc_dialog)
+	if not init_ok or not destination_dropdown then
+		log_line("!", "shipment destination dropdown %s not created: %s", SHIPMENT_DESTINATION_XML_PATH, tostring(destination_dropdown))
+		return nil
+	end
+	inventory_window:Register(destination_dropdown, SHIPMENT_DESTINATION_NAME)
+	inventory_window:AddCallback(SHIPMENT_DESTINATION_NAME, ui_events.LIST_ITEM_SELECT, on_destination_selected, inventory_window)
+	destination_dropdown:Show(false)
+	return destination_dropdown
+end
+
+---Sets the label of the Send button through its text control, from the string table.
+---@param send_button table the Send button, a CUI3tButton
+---@return nil
+local function set_send_button_text(send_button)
+	send_button:TextControl():SetText(game.translate_string(SEND_BUTTON_TEXT_ID))
+end
+
+---Creates the Send button of the shipment pane from the private layout parser, registers its click callback on the loot window and sets its label. The button starts hidden and disabled. Logs and returns nil when it can't be created.
+---@param pane_xml table CScriptXmlInit parser with ui_ellion_trader_banking_courier.xml loaded
+---@param inventory_window table the UIInventory window
+---@return table|nil send_button the new Send button, nil when it could not be created
+local function create_send_button(pane_xml, inventory_window)
+	local init_ok, send_button = pcall(pane_xml.Init3tButton, pane_xml, SHIPMENT_SEND_XML_PATH, inventory_window.npc_dialog)
+	if not init_ok or not send_button then
+		log_line("!", "shipment Send button %s not created: %s", SHIPMENT_SEND_XML_PATH, tostring(send_button))
+		return nil
+	end
+	inventory_window:Register(send_button, SHIPMENT_SEND_NAME)
+	inventory_window:AddCallback(SHIPMENT_SEND_NAME, ui_events.BUTTON_CLICKED, on_send_button_clicked, inventory_window)
+	local text_ok, text_error = pcall(set_send_button_text, send_button)
+	if not text_ok then
+		log_line("!", "shipment Send button text failed: %s", tostring(text_error))
+	end
+	send_button:Show(false)
+	send_button:Enable(false)
+	return send_button
+end
+
+---Creates the shipment container and its weight label from ui_ellion_trader_banking_courier.xml, and adds the container to the cell containers of the window. The container is built on a private XML parser, which it reads through the owner proxy, and then gets the window as owner. The shipment move properties are set so drag, double click and Ctrl moves can use the shipment. Logs and returns nil when the layout can't be read.
+---@param inventory_window table the UIInventory window
+---@return EllionTraderBankingShipmentPane|nil shipment_pane the new pane, nil when the layout can't be read
+local function create_shipment_pane(inventory_window)
+	local pane_xml = CScriptXmlInit()
+	local parse_ok, parse_error = pcall(pane_xml.ParseFile, pane_xml, SHIPMENTS_UI_XML_FILE)
+	if not parse_ok then
+		log_line("!", "shipment pane layout %s not parsed: %s", SHIPMENTS_UI_XML_FILE, tostring(parse_error))
+		return nil
+	end
+	local owner_proxy = { xml = pane_xml }
+	local shipment_container = utils_ui.UICellContainer(SHIPMENT_BAG_ID, owner_proxy, nil, SHIPMENT_CONTAINER_XML_PATH, inventory_window.npc_dialog)
+	shipment_container.owner = inventory_window
+	shipment_container.stack_all = inventory_window.CC["npc_bag"].stack_all
+	local shipment_label = pane_xml:InitTextWnd(SHIPMENT_LABEL_XML_PATH, inventory_window.npc_dialog)
+	local separator = pane_xml:InitStatic(SHIPMENT_SEPARATOR_XML_PATH, inventory_window.npc_dialog)
+	inventory_window.CC[SHIPMENT_BAG_ID] = shipment_container
+	table.insert(inventory_window.update_bags, SHIPMENT_BAG_ID)
+	for _, property_name in ipairs(SHIPMENT_PROPERTY_NAMES) do
+		local property_record = inventory_window.properties[property_name]
+		if property_record and property_record.cont then
+			property_record.cont[SHIPMENT_BAG_ID] = true
+		end
+	end
+	-- Created after the cell container, so the dropdown list draws above the cells.
+	local destination_dropdown = create_destination_dropdown(pane_xml, inventory_window)
+	local send_button = create_send_button(pane_xml, inventory_window)
+	local fee_label = pane_xml:InitTextWnd(SHIPMENT_FEE_XML_PATH, inventory_window.npc_dialog)
+	shipment_container:Show(false)
+	shipment_label:Show(false)
+	fee_label:Show(false)
+	separator:Show(false)
+	return {
+		container = shipment_container,
+		label = shipment_label,
+		fee_label = fee_label,
+		separator = separator,
+		destination_dropdown = destination_dropdown,
+		send_button = send_button,
+		destination_ids = {},
+		selected_destination_id = nil,
+		shipment_on = false,
+		trader_id = nil,
+		original_bag_rect = nil,
+		pending_refresh_until_ms = nil,
+	}
+end
+
+---Returns the shipment pane of a loot window, creating it on first use.
+---@param inventory_window table the UIInventory window
+---@return EllionTraderBankingShipmentPane|nil shipment_pane the pane, nil when it can't be created
+local function ensure_shipment_pane(inventory_window)
+	if inventory_window.ellion_courier_shipment_pane == nil then
+		inventory_window.ellion_courier_shipment_pane = create_shipment_pane(inventory_window)
+	end
+	return inventory_window.ellion_courier_shipment_pane
+end
+
+---Hides the shipment pane of a loot window and restores the bank container. Runs under pcall through finish_reset and finish_close.
+---@param inventory_window table the UIInventory window
+---@return nil
+local function close_shipment_pane(inventory_window)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if not shipment_pane then
+		return
+	end
+	shipment_pane.shipment_on = false
+	shipment_pane.trader_id = nil
+	shipment_pane.pending_refresh_until_ms = nil
+	apply_pane_layout(inventory_window, false)
+end
+
+---Shows or hides the shipment pane of a loot window, from the Shipments button. Showing it creates the shipment box of the bank's trader when there is none. Runs under run_guarded through run_shipments_click.
+---@param inventory_window table the UIInventory window that received the click
+---@return nil
+local function toggle_shipment_pane(inventory_window)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if shipment_pane and shipment_pane.shipment_on == true then
+		close_shipment_pane(inventory_window)
+		log_line(nil, "shipment pane hidden")
+		return
+	end
+	if not evaluate_shipments_visible(inventory_window) then
+		log_line("~", "shipment pane not shown, the window is not an unlocked bank")
+		return
+	end
+	local trader_id = find_bank_trader_id_of_box(inventory_window:GetPartner():id())
+	if trader_id == nil then
+		return
+	end
+	if has_shipment_underway(trader_id) then
+		log_line("~", "shipment pane not shown, a shipment of trader %s is underway", tostring(trader_id))
+		return
+	end
+	shipment_pane = ensure_shipment_pane(inventory_window)
+	if not shipment_pane then
+		return
+	end
+	if get_shipment_box_id(trader_id, true) == nil then
+		log_line("!", "shipment pane not shown, no shipment box for trader %s", tostring(trader_id))
+		return
+	end
+	shipment_pane.trader_id = trader_id
+	shipment_pane.shipment_on = true
+	apply_pane_layout(inventory_window, true)
+	try_sync_shipment_cells(inventory_window, true)
+	update_shipment_label(inventory_window)
+	run_guarded("destination dropdown refresh", refresh_destination_dropdown, inventory_window)
+	run_guarded("shipment info update", update_shipment_info, inventory_window)
+	log_line(nil, "shipment pane shown for trader %s", tostring(trader_id))
+end
+
+---Runs the Shipments button click: toggles the shipment pane. Runs under run_guarded through on_shipments_button_clicked.
+---@param clicked_window table the UIInventory window that received the click
+---@return nil
+local function run_shipments_click(clicked_window)
+	toggle_shipment_pane(clicked_window)
+end
+
+---Engine click callback of the Shipments button. The body is pcall-guarded so a failure never reaches the game.
+---@param clicked_window table the UIInventory window that received the click
+---@return nil
+local function on_shipments_button_clicked(clicked_window)
+	run_guarded("Shipments button click", run_shipments_click, clicked_window)
+end
+
+---Creates the Shipments button of one loot window from ui_ellion_trader_banking_courier.xml and registers its click callback. The XML sets the look and the label. Logs and returns nil when the layout or the button cannot be created. Runs under pcall through update_shipments_button.
+---@param inventory_window table the UIInventory window
+---@return table|nil shipments_button the new Shipments button, nil when it could not be created
+local function create_shipments_button(inventory_window)
+	local button_xml = CScriptXmlInit()
+	local parse_ok, parse_error = pcall(button_xml.ParseFile, button_xml, SHIPMENTS_UI_XML_FILE)
+	if not parse_ok then
+		log_line("!", "Shipments button layout %s not parsed: %s", SHIPMENTS_UI_XML_FILE, tostring(parse_error))
+		return nil
+	end
+	local init_ok, shipments_button = pcall(button_xml.Init3tButton, button_xml, SHIPMENTS_BUTTON_XML_PATH, inventory_window.npc_dialog)
+	if not init_ok or not shipments_button then
+		log_line("!", "Shipments button %s not created: %s", SHIPMENTS_BUTTON_XML_PATH, tostring(shipments_button))
+		return nil
+	end
+	inventory_window:Register(shipments_button, SHIPMENTS_BUTTON_NAME)
+	inventory_window:AddCallback(SHIPMENTS_BUTTON_NAME, ui_events.BUTTON_CLICKED, on_shipments_button_clicked, inventory_window)
+	inventory_window.ellion_courier_shipments_button = shipments_button
+	return shipments_button
+end
+
+---Places the Shipments button to the right of Take All, at the height of Take All. Its left edge is the right edge of Take All plus a small gap.
+---@param shipments_button table the Shipments button
+---@param take_all_button table the Take All button of the loot window
+---@return nil
+local function place_shipments_button(shipments_button, take_all_button)
+	local take_all_position = take_all_button:GetWndPos()
+	local take_all_height = take_all_button:GetHeight()
+	local button_left = take_all_position.x + take_all_button:GetWidth() + SHIPMENTS_BUTTON_GAP_PX
+	shipments_button:SetWndRect(Frect():set(button_left, take_all_position.y, button_left + courier_settings.button_width, take_all_position.y + take_all_height))
+end
+
+---Sets the label and the enabled state of the Shipments button of a loot window. While a shipment from the bank's trader is underway the button is disabled and shows the hours left; otherwise it shows its normal label and is enabled. Runs under run_guarded through update_shipments_button.
+---@param inventory_window table the UIInventory window, whose partner is a bank box
+---@param shipments_button table the Shipments button, a CUI3tButton
+---@return nil
+local function update_shipments_button_state(inventory_window, shipments_button)
+	local trader_id = find_bank_trader_id_of_box(inventory_window:GetPartner():id())
+	local underway_record = nil
+	if trader_id ~= nil then
+		underway_record = get_underway_shipment(trader_id)
+	end
+	local button_text = game.translate_string(SHIPMENT_TEXT_IDS.shipments_button)
+	if underway_record ~= nil then
+		local hours_left = get_record_transit_hours(underway_record)
+		if underway_record.arrival_clock ~= nil then
+			hours_left = get_hours_left(underway_record.arrival_clock, game.get_game_time())
+		end
+		button_text = format_courier_text(SHIPMENT_TEXT_IDS.in_transit, tostring(hours_left))
+	end
+	set_control_text(shipments_button:TextControl(), button_text, "Shipments button")
+	shipments_button:Enable(underway_record == nil)
+end
+
+---Shows or hides the Shipments button of a loot window and places it. Creates it on first use. When Take All is missing, logs once and does not show the button. Runs under pcall through finish_reset.
+---@param inventory_window table the UIInventory window
+---@return nil
+local function update_shipments_button(inventory_window)
+	local shipments_button = inventory_window.ellion_courier_shipments_button
+	if not evaluate_shipments_visible(inventory_window) then
+		if shipments_button then
+			shipments_button:Show(false)
+		end
+		return
+	end
+	local take_all_button = inventory_window.npc_takeall
+	if not take_all_button then
+		if not warned_missing_take_all then
+			warned_missing_take_all = true
+			log_line("~", "Take All button not found, the Shipments button is not shown")
+		end
+		if shipments_button then
+			shipments_button:Show(false)
+		end
+		return
+	end
+	if not shipments_button then
+		shipments_button = create_shipments_button(inventory_window)
+		if not shipments_button then
+			return
+		end
+	end
+	place_shipments_button(shipments_button, take_all_button)
+	shipments_button:Show(true)
+	run_guarded("Shipments button state", update_shipments_button_state, inventory_window, shipments_button)
+end
+
+---Pays the shipping fee to the origin trader: the actor's money goes to the trader's game object, and the money news counts it as money out. Runs under pcall through run_send_shipment.
+---@param fee_ru integer shipping fee in RU
+---@param origin_trader_object game_object the origin trader, loaded and alive
+---@return nil
+local function pay_shipment_fee(fee_ru, origin_trader_object)
+	db.actor:transfer_money(fee_ru, origin_trader_object)
+	news_manager.relocate_money(db.actor, "out", fee_ru)
+end
+
+---Sends the shipment of a loot window. Checks it again, then creates the transit box at the shipment box placement and pays the fee to the origin trader, and records the shipment as loading. The send event moves the items into the transit box. The send PDA comes from the origin trader. Then the pane is refreshed and closed, and the Shipments button is updated. Refused sends show a message. Runs under run_guarded through on_send_button_clicked.
+---@param inventory_window table the UIInventory window that received the click
+---@return nil
+local function run_send_shipment(inventory_window)
+	local origin_trader_id = get_active_shipment_trader_id(inventory_window)
+	if origin_trader_id == nil then
+		log_line("~", "send ignored, the shipment pane is not active")
+		return
+	end
+	if has_shipment_underway(origin_trader_id) then
+		show_shipment_message(SHIPMENT_TEXT_IDS.refused_underway, nil)
+		return
+	end
+	local quote = get_selected_shipment_quote(inventory_window)
+	if quote == nil then
+		show_shipment_message(SHIPMENT_TEXT_IDS.refused_no_destination, nil)
+		return
+	end
+	local shipment_box_object = get_shipment_box_object(origin_trader_id)
+	if shipment_box_object == nil then
+		log_line("~", "send refused, the shipment box of trader %s is not loaded", tostring(origin_trader_id))
+		return
+	end
+	local item_count = count_box_items(shipment_box_object)
+	if item_count == 0 or quote.weight_kg <= 0 then
+		show_shipment_message(SHIPMENT_TEXT_IDS.refused_empty, nil)
+		return
+	end
+	if db.actor == nil or db.actor:money() < quote.fee_ru then
+		show_shipment_message(SHIPMENT_TEXT_IDS.refused_cannot_pay, nil)
+		return
+	end
+	local origin_object_id = ellion_trader_banking.get_bank_trader_server_object_id(origin_trader_id)
+	local origin_trader_object = origin_object_id and level.object_by_id(origin_object_id)
+	if origin_trader_object == nil or not origin_trader_object:alive() then
+		log_line("~", "send refused, origin trader %s is not loaded or not alive", tostring(origin_trader_id))
+		return
+	end
+	local destination_trader_id = inventory_window.ellion_courier_shipment_pane.selected_destination_id
+	local box_position, box_level_vertex_id, box_game_vertex_id = get_shipment_box_placement(origin_trader_id)
+	local transit_server_object = alife_create(TRANSIT_BOX_SECTION, box_position, box_level_vertex_id, box_game_vertex_id)
+	if not transit_server_object then
+		log_line("!", "send stopped, no transit box could be created for trader %s", tostring(origin_trader_id))
+		return
+	end
+	force_box_online(transit_server_object.id)
+	local pay_ok, pay_error = pcall(pay_shipment_fee, quote.fee_ru, origin_trader_object)
+	if not pay_ok then
+		alife_release(transit_server_object)
+		log_line("!", "send stopped, the fee could not be paid, transit box released: %s", tostring(pay_error))
+		return
+	end
+	local destination_name = read_trader_display(destination_trader_id)
+	local transit_hours = math.ceil(compute_transit_hours(get_known_level_distance(origin_trader_id, destination_trader_id)))
+	courier_data.shipments[transit_server_object.id] = {
+		origin_id = origin_trader_id,
+		destination_id = destination_trader_id,
+		transit_box_id = transit_server_object.id,
+		fee_ru = quote.fee_ru,
+		weight_kg = quote.weight_kg,
+		item_count = item_count,
+		departure_clock = nil,
+		arrival_clock = nil,
+		status = "loading",
+		return_reason = nil,
+	}
+	start_shipment_event(SHIPMENT_EVENT.send_prefix .. tostring(transit_server_object.id), run_send_event_tick, transit_server_object.id)
+	log_line(nil, "shipment %s sent from trader %s to trader %s, fee %s RU, %s items", tostring(transit_server_object.id), tostring(origin_trader_id), tostring(destination_trader_id), tostring(quote.fee_ru), tostring(item_count))
+	run_guarded("send PDA", send_courier_news, origin_trader_id, SHIPMENT_TEXT_IDS.send_pda, destination_name, tostring(transit_hours))
+	run_guarded("shipment cells refresh after send", try_sync_shipment_cells, inventory_window, true)
+	run_guarded("shipment weight label after send", update_shipment_label, inventory_window)
+	run_guarded("shipment info after send", update_shipment_info, inventory_window)
+	run_guarded("shipment pane close after send", close_shipment_pane, inventory_window)
+	run_guarded("Shipments button after send", update_shipments_button, inventory_window)
+end
+
+---Engine click callback of the Send button. The body is pcall-guarded so a failure never reaches the game.
+---@param clicked_window table the UIInventory window that received the click
+---@return nil
+function on_send_button_clicked(clicked_window)
+	run_guarded("Send button click", run_send_shipment, clicked_window)
+end
+
+---Closes the shipment pane and updates the Shipments button under pcall, and passes the original Reset return values through. A reset always closes the shipment pane, so every new mode starts with the bank container at its original size.
+---@param inventory_window table the UIInventory window whose Reset ran
+---@param ... any return values of the original Reset
+---@return any ... the return values of the original Reset
+local function finish_reset(inventory_window, ...)
+	local close_ok, close_error = pcall(close_shipment_pane, inventory_window)
+	if not close_ok then
+		log_line("!", "closing the shipment pane on reset failed: %s", tostring(close_error))
+	end
+	local update_ok, update_error = pcall(update_shipments_button, inventory_window)
+	if not update_ok then
+		log_line("!", "Shipments button update failed: %s", tostring(update_error))
+	end
+	return ...
+end
+
+---Closes the shipment pane under pcall and passes the original Close return values through.
+---@param inventory_window table the UIInventory window whose Close ran
+---@param ... any return values of the original Close
+---@return any ... the return values of the original Close
+local function finish_close(inventory_window, ...)
+	local close_ok, close_error = pcall(close_shipment_pane, inventory_window)
+	if not close_ok then
+		log_line("!", "closing the shipment pane failed: %s", tostring(close_error))
+	end
+	return ...
+end
+
+---Retries the shipment cells under pcall while their box object is not loaded, and passes the original Update return values through.
+---@param inventory_window table the UIInventory window whose Update ran
+---@param ... any return values of the original Update
+---@return any ... the return values of the original Update
+local function finish_update(inventory_window, ...)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if shipment_pane and shipment_pane.pending_refresh_until_ms ~= nil then
+		local retry_ok, retry_error = pcall(retry_pending_shipment_sync, inventory_window)
+		if not retry_ok then
+			log_line("!", "shipment cells retry failed: %s", tostring(retry_error))
+		end
+	end
+	return ...
+end
+
+---Sets the shipment weight label under pcall and passes the original UpdateWeight return values through.
+---@param inventory_window table the UIInventory window whose weights were updated
+---@param ... any return values of the original UpdateWeight
+---@return any ... the return values of the original UpdateWeight
+local function finish_update_weight_shipment(inventory_window, ...)
+	local label_ok, label_error = pcall(update_shipment_label, inventory_window)
+	if not label_ok then
+		log_line("!", "shipment weight label failed: %s", tostring(label_error))
+	end
+	run_guarded("shipment info update", update_shipment_info, inventory_window)
+	return ...
+end
+
+---Rebuilds the shipment cells under pcall after a full loot reset, and passes the original return values through.
+---@param inventory_window table the UIInventory window whose loot inventories were reset
+---@param is_full_rebuild boolean true when the reset was not reset_only
+---@param ... any return values of the original LMode_ResetInventories
+---@return any ... the return values of the original LMode_ResetInventories
+local function finish_loot_reset(inventory_window, is_full_rebuild, ...)
+	if is_full_rebuild then
+		local sync_ok, sync_error = pcall(try_sync_shipment_cells, inventory_window, true)
+		if not sync_ok then
+			log_line("!", "shipment cells reset failed: %s", tostring(sync_error))
+		end
+	end
+	return ...
+end
+
+---Refreshes the shipment cells under pcall, and passes the original return values through.
+---@param inventory_window table the UIInventory window whose loot inventories were refreshed
+---@param ... any return values of the original LMode_RefreshInventories
+---@return any ... the return values of the original LMode_RefreshInventories
+local function finish_loot_refresh(inventory_window, ...)
+	local sync_ok, sync_error = pcall(try_sync_shipment_cells, inventory_window, false)
+	if not sync_ok then
+		log_line("!", "shipment cells refresh failed: %s", tostring(sync_error))
+	end
+	return ...
+end
+
+---Wraps UIInventory Reset of the active ui_inventory once, and the shipment hooks: Close, Update, UpdateWeight, LMode_ResetInventories, LMode_RefreshInventories, Cond_Move and Action_Move. Reset runs every time the window opens or changes mode, so the button follows each loot window and hides for every other use. Called once from on_game_start under pcall.
+---@return nil
+local function install_inventory_hook()
+	if not ui_inventory or not ui_inventory.UIInventory then
+		log_line("~", "ui_inventory is missing, the Shipments button is not installed")
+		return
+	end
+	local original_reset = ui_inventory.UIInventory.Reset
+	if not original_reset then
+		log_line("~", "UIInventory:Reset is missing, the Shipments button is not installed")
+		return
+	end
+	---Wraps Reset: calls the original once with the same args, then closes the shipment pane and updates the Shipments button.
+	---@param self table the UIInventory window
+	---@param ... any arguments of Reset
+	---@return any ... the return values of the original Reset
+	function ui_inventory.UIInventory:Reset(...)
+		return finish_reset(self, original_reset(self, ...))
+	end
+
+	local original_close = ui_inventory.UIInventory.Close
+	if original_close then
+		---Wraps Close: calls the original once with the same args, then closes the shipment pane.
+		---@param self table the UIInventory window
+		---@param ... any arguments of Close
+		---@return any ... the return values of the original Close
+		function ui_inventory.UIInventory:Close(...)
+			return finish_close(self, original_close(self, ...))
+		end
+	else
+		log_line("~", "UIInventory:Close is missing, the shipment pane is not closed on close")
+	end
+
+	local original_update = ui_inventory.UIInventory.Update
+	if original_update then
+		---Wraps Update: calls the original once with the same args, then retries the shipment cells while their box is not loaded.
+		---@param self table the UIInventory window
+		---@param ... any arguments of Update
+		---@return any ... the return values of the original Update
+		function ui_inventory.UIInventory:Update(...)
+			return finish_update(self, original_update(self, ...))
+		end
+	else
+		log_line("~", "UIInventory:Update is missing, the shipment cells are not retried")
+	end
+
+	local original_update_weight = ui_inventory.UIInventory.UpdateWeight
+	if original_update_weight then
+		---Wraps UpdateWeight: calls the original once with the same args, then sets the shipment weight label.
+		---@param self table the UIInventory window
+		---@param ... any arguments of UpdateWeight
+		---@return any ... the return values of the original UpdateWeight
+		function ui_inventory.UIInventory:UpdateWeight(...)
+			return finish_update_weight_shipment(self, original_update_weight(self, ...))
+		end
+	else
+		log_line("~", "UIInventory:UpdateWeight is missing, the shipment weight label is not updated")
+	end
+
+	local original_loot_reset = ui_inventory.UIInventory.LMode_ResetInventories
+	if original_loot_reset then
+		---Wraps LMode_ResetInventories: calls the original once with the same args, then rebuilds the shipment cells unless it only resets the cells.
+		---@param self table the UIInventory window
+		---@param reset_only boolean|nil true when the original only resets the cells
+		---@return any ... the return values of the original LMode_ResetInventories
+		function ui_inventory.UIInventory:LMode_ResetInventories(reset_only)
+			return finish_loot_reset(self, not reset_only, original_loot_reset(self, reset_only))
+		end
+	else
+		log_line("~", "UIInventory:LMode_ResetInventories is missing, the shipment cells are not rebuilt")
+	end
+
+	local original_loot_refresh = ui_inventory.UIInventory.LMode_RefreshInventories
+	if original_loot_refresh then
+		---Wraps LMode_RefreshInventories: calls the original once, then refreshes the shipment cells.
+		---@param self table the UIInventory window
+		---@return any ... the return values of the original LMode_RefreshInventories
+		function ui_inventory.UIInventory:LMode_RefreshInventories()
+			return finish_loot_refresh(self, original_loot_refresh(self))
+		end
+	else
+		log_line("~", "UIInventory:LMode_RefreshInventories is missing, the shipment cells are not refreshed")
+	end
+
+	local original_cond_move = ui_inventory.UIInventory.Cond_Move
+	if original_cond_move then
+		---Wraps Cond_Move: a move that involves the shipment is checked with the shipment rules, after the original check. Every other move returns the original result. The original is called once in every path, with bag_to set to nil for a shipment move, because the original only knows the bank exchange.
+		---@param self table the UIInventory window
+		---@param obj game_object|integer the item being moved
+		---@param bag string bag the item leaves
+		---@param temp any unused argument of Cond_Move, passed on
+		---@param bag_to string|nil bag the item goes to, nil for a double click
+		---@return any ... the return value of the original Cond_Move, or false when a shipment rule refuses the move
+		function ui_inventory.UIInventory:Cond_Move(obj, bag, temp, bag_to)
+			self.ellion_courier_move_plan = nil
+			local route_ok, route_or_error = pcall(build_shipment_move, self, obj, bag, bag_to)
+			if not route_ok then
+				log_line("!", "shipment route failed, the move is refused: %s", tostring(route_or_error))
+				original_cond_move(self, obj, bag, temp, bag_to)
+				return false
+			end
+			local shipment_move = route_or_error
+			if shipment_move == nil then
+				return original_cond_move(self, obj, bag, temp, bag_to)
+			end
+			local base_allowed = original_cond_move(self, obj, bag, temp, nil)
+			if not base_allowed then
+				return base_allowed
+			end
+			local check_ok, check_result = pcall(check_shipment_move, self, shipment_move)
+			if not check_ok then
+				log_line("!", "shipment check failed, the move is refused: %s", tostring(check_result))
+				return false
+			end
+			if check_result then
+				self.ellion_courier_move_plan = shipment_move
+			end
+			return check_result
+		end
+	else
+		log_line("~", "UIInventory:Cond_Move is missing, shipment moves are not installed")
+	end
+
+	local original_action_move = ui_inventory.UIInventory.Action_Move
+	if original_action_move then
+		---Wraps Action_Move: a move of the checked shipment plan, or a move out of the shipment, runs the shipment transfer and never reaches the bank. Every other move calls the original once with the same args.
+		---@param self table the UIInventory window
+		---@param obj game_object|integer the item being moved
+		---@param bag string bag the item leaves
+		---@return nil
+		function ui_inventory.UIInventory:Action_Move(obj, bag)
+			local item_id = get_item_id_of(obj)
+			local move_plan = self.ellion_courier_move_plan
+			local is_planned_move = item_id ~= nil and move_plan ~= nil and move_plan.from_bag == bag and move_plan.item_ids[item_id] == true
+			if is_planned_move then
+				local move_ok, move_error = pcall(run_shipment_item_move, self, item_id, move_plan.from_bag, move_plan.to_bag)
+				if not move_ok then
+					log_line("!", "shipment move failed: %s", tostring(move_error))
+				end
+				return
+			end
+			if item_id ~= nil and bag == SHIPMENT_BAG_ID then
+				local move_ok, move_error = pcall(run_shipment_item_move, self, item_id, bag, "actor_bag")
+				if not move_ok then
+					log_line("!", "shipment move out failed: %s", tostring(move_error))
+				end
+				return
+			end
+			return original_action_move(self, obj, bag)
+		end
+	else
+		log_line("~", "UIInventory:Action_Move is missing, shipment moves are not installed")
+	end
+end
+
+---Engine callback save_state. Writes the courier state into the save.
+---@param save_data table save data of the engine
+---@return nil
+local function write_courier_state(save_data)
+	save_data[SAVE_KEY] = courier_data
+end
+
+---Engine callback save_state wrapper. Runs under run_guarded.
+---@param save_data table save data of the engine
+---@return nil
+local function on_save_state(save_data)
+	run_guarded("save_state", write_courier_state, save_data)
+end
+
+---Reads the courier state of the save, or starts empty when the save has none. Restarts the poll.
+---@param save_data table save data of the engine
+---@return nil
+local function read_courier_state(save_data)
+	local saved_block = save_data[SAVE_KEY]
+	if type(saved_block) == "table" and type(saved_block.factions) == "table" then
+		courier_data = saved_block
+		if type(courier_data.shipment_box_ids) ~= "table" then
+			courier_data.shipment_box_ids = {}
+		end
+		if type(courier_data.shipments) ~= "table" then
+			courier_data.shipments = {}
+		end
+		for transit_box_id, shipment_record in pairs(courier_data.shipments) do
+			if type(shipment_record) ~= "table" then
+				log_line("~", "shipment record of transit box %s is malformed, it is dropped", tostring(transit_box_id))
+				courier_data.shipments[transit_box_id] = nil
+			end
+		end
+	else
+		courier_data = { factions = {}, last_check_time = nil, shipment_box_ids = {}, shipments = {} }
+	end
+	save_data[SAVE_KEY] = nil
+	next_poll_ms = 0
+end
+
+---Engine callback load_state wrapper. Runs under run_guarded.
+---@param save_data table save data of the engine
+---@return nil
+local function on_load_state(save_data)
+	run_guarded("load_state", read_courier_state, save_data)
+end
+
+---Forces every saved shipment box and transit box online again. Logs and drops the shipment records whose transit box no longer exists. Runs under run_guarded through on_actor_first_update.
+---@return nil
+local function restore_shipment_boxes()
+	for trader_id, box_id in pairs(courier_data.shipment_box_ids) do
+		if is_saved_shipment_box_valid(box_id) then
+			force_box_online(box_id)
+		else
+			log_line("~", "shipment box %s of trader %s is missing", tostring(box_id), tostring(trader_id))
+		end
+	end
+	for transit_box_id, shipment_record in pairs(courier_data.shipments) do
+		if is_saved_transit_box_valid(transit_box_id) then
+			force_box_online(transit_box_id)
+		else
+			log_line("!", "transit box %s is missing, shipment from trader %s to trader %s (status %s) is dropped", tostring(transit_box_id), tostring(shipment_record.origin_id), tostring(shipment_record.destination_id), tostring(shipment_record.status))
+			courier_data.shipments[transit_box_id] = nil
+		end
+	end
+end
+
+---Engine callback actor_on_first_update. Restores the saved shipment boxes online.
+---@return nil
+local function on_actor_first_update()
+	run_guarded("actor_on_first_update", restore_shipment_boxes)
+end
+
+---Returns the weight of the unsent shipment of a bank trader in kg: the weight of its shipment box only, so transit boxes of shipments already sent do not count. Returns 0 when the trader has no shipment box. When the box object is not loaded, returns 0 and traces it only in debug mode. Runs under pcall through the reserved weight hook.
+---@param trader_id string specific_character id of the bank trader
+---@return number unsent_weight_kg weight in kg of the items in the shipment box, 0 when none or not loaded
+local function get_unsent_shipment_weight_kg(trader_id)
+	local shipment_box_id = get_shipment_box_id(trader_id, false)
+	if shipment_box_id == nil then
+		return 0
+	end
+	local shipment_box_object = level.object_by_id(shipment_box_id)
+	if shipment_box_object == nil then
+		debug_log_line("reserved weight of trader %s read as 0, its shipment box %s is not loaded", tostring(trader_id), tostring(shipment_box_id))
+		return 0
+	end
+	return sum_box_weight(shipment_box_object)
+end
+
+---Wraps get_reserved_weight_kg of ellion_trader_banking once. The wrapper calls the original once with the same trader id and adds the weight of the unsent shipment of that trader. The shipment part runs under pcall: a failure keeps the original value and logs "!". Runs under pcall from on_game_start.
+---@return nil
+local function install_reserved_weight_hook()
+	local original_get_reserved_weight_kg = ellion_trader_banking.get_reserved_weight_kg
+	if type(original_get_reserved_weight_kg) ~= "function" then
+		log_line("~", "ellion_trader_banking.get_reserved_weight_kg is missing, shipments do not reserve bank space")
+		return
+	end
+	---Wraps get_reserved_weight_kg: calls the original once, then adds the weight of the unsent shipment of the trader.
+	---@param trader_id string specific_character id of the bank trader
+	---@return number reserved_weight_kg weight in kg kept free for the bank
+	function ellion_trader_banking.get_reserved_weight_kg(trader_id)
+		local original_weight_kg = original_get_reserved_weight_kg(trader_id)
+		local shipment_ok, shipment_weight_or_error = pcall(get_unsent_shipment_weight_kg, trader_id)
+		if not shipment_ok then
+			log_line("!", "unsent shipment weight of trader %s failed, shipment not reserved: %s", tostring(trader_id), tostring(shipment_weight_or_error))
+			return original_weight_kg
+		end
+		return original_weight_kg + shipment_weight_or_error
+	end
+end
+
+---Adds the shipment box section to the sections that stash depletion never robs. Does nothing but log when the depletion script is not loaded. Runs under pcall from on_game_start.
+---@return nil
+local function protect_shipment_section_from_depletion()
+	if type(ellion_trader_banking_depletion) ~= "table" or type(ellion_trader_banking_depletion.protected_stash_sections) ~= "table" then
+		log_line("~", "ellion_trader_banking_depletion is missing, shipment boxes are not protected from it")
+		return
+	end
+	ellion_trader_banking_depletion.protected_stash_sections[SHIPMENT_BOX_SECTION] = true
+	ellion_trader_banking_depletion.protected_stash_sections[TRANSIT_BOX_SECTION] = true
+end
+
+---Engine entry point. Registers the engine callbacks once, protects the shipment box section from depletion, wraps the inventory hooks once and wraps the bank reserved weight hook once. The settings are not reset here, so monkey-patches in on_game_start survive.
+---@return nil
+function on_game_start()
+	if not callbacks_installed then
+		RegisterScriptCallback("save_state", on_save_state)
+		RegisterScriptCallback("load_state", on_load_state)
+		RegisterScriptCallback("actor_on_update", on_actor_update)
+		RegisterScriptCallback("actor_on_first_update", on_actor_first_update)
+		callbacks_installed = true
+	end
+	local protect_ok, protect_error = pcall(protect_shipment_section_from_depletion)
+	if not protect_ok then
+		log_line("!", "protecting shipment boxes from depletion failed: %s", tostring(protect_error))
+	end
+	if not ui_hooks_installed then
+		local install_ok, install_error = pcall(install_inventory_hook)
+		if not install_ok then
+			log_line("!", "installing the Shipments button hook failed: %s", tostring(install_error))
+		end
+		ui_hooks_installed = true
+	end
+	if not reserved_weight_hook_installed then
+		local reserved_install_ok, reserved_install_error = pcall(install_reserved_weight_hook)
+		if not reserved_install_ok then
+			log_line("!", "installing the bank reserved weight hook failed: %s", tostring(reserved_install_error))
+		end
+		reserved_weight_hook_installed = true
+	end
+end

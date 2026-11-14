@@ -1,0 +1,208 @@
+-- ======================================================================
+-- Ellion's ShorterRestocks: stateless helpers (logging, game time maths and copies, region
+-- setting keys). Part of Ellion's ShorterRestocks. Depends only on engine and vanilla globals
+-- and never requires another shorter_restocks_* script, so every other script can load it first.
+-- Credits: the GameTimeTable format follows artifax's trader_autoinject (see README Credits).
+-- ======================================================================
+
+-- Milliseconds per time unit. All schedule maths runs on whole milliseconds.
+MS_PER_SECOND = 1000
+MS_PER_MINUTE = 60 * MS_PER_SECOND
+MS_PER_HOUR = 60 * MS_PER_MINUTE
+MS_PER_DAY = 24 * MS_PER_HOUR
+
+-- Field names of a GameTimeTable, in the order they are copied
+local GAME_TIME_FIELDS = { "Y", "M", "D", "h", "m", "s", "ms" }
+
+-- Region names, and the MCM keys that hold each region's gap range in hours
+REGION_SETTING_KEYS = {
+	south = { min = "south_min_hours", max = "south_max_hours" },
+	central = { min = "central_min_hours", max = "central_max_hours" },
+	north = { min = "north_min_hours", max = "north_max_hours" },
+}
+
+-- ----------------------------------------------------------------------
+-- Shape documentation (type annotations only)
+-- ----------------------------------------------------------------------
+
+---@class GameTimeTable
+---@field Y integer Year
+---@field M integer Month (1-12)
+---@field D integer Day of month (1-31)
+---@field h integer Hour (0-23)
+---@field m integer Minute (0-59)
+---@field s integer Second (0-59)
+---@field ms integer Millisecond (0-999)
+
+-- ----------------------------------------------------------------------
+-- Logging: the whole message is formatted here and handed to printf with no format args
+-- ----------------------------------------------------------------------
+
+--- Formats a log message and prints it. The message is fully built here and printf receives no format args.
+---@param format_string string printf-style format string
+---@param ... any Values for the format string
+---@return nil
+function log_line(format_string, ...)
+	local format_succeeded, message = pcall(string.format, format_string, ...)
+	if not format_succeeded then
+		local message_parts = { tostring(format_string) }
+		local argument_values = { ... }
+		for argument_index = 1, select("#", ...) do
+			message_parts[#message_parts + 1] = tostring(argument_values[argument_index])
+		end
+		message = table.concat(message_parts, " ")
+	end
+	printf(message)
+end
+
+-- ----------------------------------------------------------------------
+-- Game time helpers. The calendar maths below is ported to plain Lua so that every schedule
+-- is computed on whole milliseconds (no engine arithmetic is needed).
+-- ----------------------------------------------------------------------
+
+--- Converts a civil date to whole days since 1970-01-01 (proleptic Gregorian calendar, days_from_civil).
+---@param year integer Full year
+---@param month integer Month 1-12
+---@param day integer Day of month 1-31
+---@return integer days_since_epoch Whole days from 1970-01-01 (negative before it)
+local function days_from_civil_date(year, month, day)
+	local adjusted_year = year
+	if month <= 2 then
+		adjusted_year = year - 1
+	end
+	local era = math.floor(adjusted_year / 400)
+	local year_of_era = adjusted_year - era * 400
+	local shifted_month = (month + 9) % 12
+	local day_of_year = math.floor((153 * shifted_month + 2) / 5) + day - 1
+	local day_of_era = year_of_era * 365 + math.floor(year_of_era / 4) - math.floor(year_of_era / 100) + day_of_year
+	return era * 146097 + day_of_era - 719468
+end
+
+--- Converts whole days since 1970-01-01 to a civil date (civil_from_days, inverse of days_from_civil_date).
+---@param days_since_epoch integer Whole days from 1970-01-01
+---@return integer year Full year
+---@return integer month Month 1-12
+---@return integer day Day of month 1-31
+local function civil_date_from_days(days_since_epoch)
+	local shifted_days = days_since_epoch + 719468
+	local era = math.floor(shifted_days / 146097)
+	local day_of_era = shifted_days - era * 146097
+	local year_of_era = math.floor(
+		(day_of_era - math.floor(day_of_era / 1460) + math.floor(day_of_era / 36524) - math.floor(day_of_era / 146096)) / 365
+	)
+	local year = year_of_era + era * 400
+	local day_of_year = day_of_era - (365 * year_of_era + math.floor(year_of_era / 4) - math.floor(year_of_era / 100))
+	local shifted_month = math.floor((5 * day_of_year + 2) / 153)
+	local day = day_of_year - math.floor((153 * shifted_month + 2) / 5) + 1
+	local month = shifted_month - 9
+	if shifted_month < 10 then
+		month = shifted_month + 3
+	end
+	if month <= 2 then
+		year = year + 1
+	end
+	return year, month, day
+end
+
+--- Converts a GameTimeTable to whole milliseconds since 1970-01-01 00:00 (game calendar).
+---@param game_time GameTimeTable Time with all seven fields set
+---@return integer total_milliseconds Milliseconds since the epoch
+function game_time_to_milliseconds(game_time)
+	local day_count = days_from_civil_date(game_time.Y, game_time.M, game_time.D)
+	return day_count * MS_PER_DAY
+		+ game_time.h * MS_PER_HOUR
+		+ game_time.m * MS_PER_MINUTE
+		+ game_time.s * MS_PER_SECOND
+		+ game_time.ms
+end
+
+--- Converts whole milliseconds since 1970-01-01 00:00 back to a GameTimeTable.
+---@param total_milliseconds integer Milliseconds since the epoch
+---@return GameTimeTable game_time Time with all seven fields set
+function milliseconds_to_game_time(total_milliseconds)
+	local whole_days = math.floor(total_milliseconds / MS_PER_DAY)
+	local remainder = total_milliseconds - whole_days * MS_PER_DAY
+	local hour_value = math.floor(remainder / MS_PER_HOUR)
+	remainder = remainder - hour_value * MS_PER_HOUR
+	local minute_value = math.floor(remainder / MS_PER_MINUTE)
+	remainder = remainder - minute_value * MS_PER_MINUTE
+	local second_value = math.floor(remainder / MS_PER_SECOND)
+	local millisecond_value = remainder - second_value * MS_PER_SECOND
+	local year_value, month_value, day_value = civil_date_from_days(whole_days)
+	return {
+		Y = year_value,
+		M = month_value,
+		D = day_value,
+		h = hour_value,
+		m = minute_value,
+		s = second_value,
+		ms = millisecond_value,
+	}
+end
+
+--- Reads the current game time as a plain GameTimeTable.
+---@return GameTimeTable current_time Copy of the current game time
+function read_current_game_time()
+	local year_value, month_value, day_value, hour_value, minute_value, second_value, millisecond_value = game.get_game_time():get()
+	return {
+		Y = year_value,
+		M = month_value,
+		D = day_value,
+		h = hour_value,
+		m = minute_value,
+		s = second_value,
+		ms = millisecond_value,
+	}
+end
+
+--- Copies a GameTimeTable field by field into a new table, only when all seven fields are numbers.
+--- Ported from Ellion's TraderCustomizer copy_resupply_time (same field order and checks).
+---@param source_value any Value read from a trade profile or a save record
+---@return GameTimeTable|nil game_time_copy Plain copy, or nil when the value is not a complete time
+function copy_game_time_table(source_value)
+	if type(source_value) ~= "table" then
+		return nil
+	end
+	local copied_time = {}
+	for _, field_name in ipairs(GAME_TIME_FIELDS) do
+		local field_value = source_value[field_name]
+		if type(field_value) ~= "number" then
+			return nil
+		end
+		copied_time[field_name] = field_value
+	end
+	return copied_time
+end
+
+--- Checks whether two GameTimeTables hold the same seven fields.
+---@param first_time any First value (any type, nil and non-tables are never equal)
+---@param second_time any Second value
+---@return boolean are_equal True when all seven fields match
+function game_times_equal(first_time, second_time)
+	if type(first_time) ~= "table" or type(second_time) ~= "table" then
+		return false
+	end
+	for _, field_name in ipairs(GAME_TIME_FIELDS) do
+		if first_time[field_name] ~= second_time[field_name] then
+			return false
+		end
+	end
+	return true
+end
+
+--- Formats a GameTimeTable for trace lines ("YYYY-MM-DD hh:mm").
+---@param game_time GameTimeTable|nil Time to format
+---@return string text Formatted time, or "none" when nil
+function format_game_time_text(game_time)
+	if not game_time then
+		return "none"
+	end
+	return string.format(
+		"%04d-%02d-%02d %02d:%02d",
+		game_time.Y,
+		game_time.M,
+		game_time.D,
+		game_time.h,
+		game_time.m
+	)
+end

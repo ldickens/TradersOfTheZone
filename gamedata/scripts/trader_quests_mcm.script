@@ -1,0 +1,38 @@
+--[[   Ellion's TraderQuests: MCM menu (id "trader_quests").
+       MCM discovers this file by its *_mcm.script name and calls on_mcm_load.
+       The defaults in op are also the defaults used when MCM is not installed (see trader_quests.script).   ]] --
+
+op = {
+	id = "trader_quests", gr = {
+		{ id = "tq_general", sh = true, gr = {
+			{ id = "enable", type = "check", val = 1, def = true },
+			{ id = "debug_mode", type = "check", val = 1, def = false },
+			{ id = "quest_cooldown_hours", type = "track", val = 2, min = 0, max = 168, step = 1, def = 24 },
+			{ id = "morning_reminders", type = "check", val = 1, def = true },
+		}},
+		{ id = "tq_rescue", sh = true, gr = {
+			{ id = "enable_rescue", type = "check", val = 1, def = true },
+			{ id = "rescue_chance", type = "track", val = 2, min = 0, max = 100, step = 1, def = 10 },
+			{ id = "outcome_alive_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 50 },
+			{ id = "outcome_dead_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 45 },
+			{ id = "outcome_stash_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 5 },
+			{ id = "rescue_time_limit_hours", type = "track", val = 2, min = 1, max = 168, step = 1, def = 48 },
+		}},
+		{ id = "tq_route", sh = true, gr = {
+			{ id = "enable_route", type = "check", val = 1, def = true },
+			{ id = "route_chance", type = "track", val = 2, min = 0, max = 100, step = 1, def = 5 },
+			{ id = "route_mutant_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 50 },
+			{ id = "route_time_limit_hours", type = "track", val = 2, min = 1, max = 168, step = 1, def = 48 },
+			{ id = "route_boost_percent", type = "track", val = 2, min = 100, max = 1000, step = 10, def = 300 },
+			{ id = "limited_stock_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 50 },
+			{ id = "limited_stock_hours", type = "track", val = 2, min = 1, max = 720, step = 1, def = 72 },
+		}},
+	}
+}
+
+---MCM engine callback: returns the options table that describes the menu, nested under the shared Traders of the Zone menu.
+---@return table options_table the global op table with the three pages
+---@return string collection_id MCM collection the menu is grouped under
+function on_mcm_load()
+	return op, "traders_of_the_zone"
+end

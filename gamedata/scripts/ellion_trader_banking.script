@@ -1,0 +1,1230 @@
+-- ======================================================================
+-- Ellion's Trader Banking: 15 bank traders each hold a separate hidden bank box.
+-- The starter bank of the actor's starting faction is open from the start. Any other bank can be bought from its trader for the buying fee, with no tier needed.
+-- Tiers are goodwill with the trader's faction (1000, 2000, 3000) and the Master and Legend ranks, five in all. Tiers decide upgrades only.
+-- Each bank can be upgraded once per achieved tier. Access, buying and upgrades are dialogue only.
+-- The bank box contents and box ids are saved with the game. Each bank has a weight cap, enforced in On_Item_Exchange.
+-- The dialogue is attached by modxml_ellion_trader_banking.script (needs DXML).
+-- ======================================================================
+
+--- Trader ids that have a bank. Keys are specific_character ids, values are true.
+--- Monkey-patch example: add an entry in on_game_start, before the first dialogue is opened. Each trader gets its own bank box.
+bank_traders = {
+	-- Sidorovich (Cordon)
+	esc_2_12_stalker_trader = true,
+	-- Loris (Cordon)
+	esc_main_base_trader_mlr = true,
+	-- Major Zhurov (Cordon)
+	esc_3_16_military_trader = true,
+	-- Clear Sky trader (Great Swamps)
+	mar_base_owl_stalker_trader = true,
+	-- General Petrenko (Rostok)
+	bar_dolg_general_petrenko_stalker = true,
+	-- Skinflint (Army Warehouses)
+	mil_smart_terrain_7_10_freedom_trader_stalker = true,
+	-- Cutter (Darkscape)
+	dasc_trade_mlr = true,
+	-- Bandit trader (Dark Valley)
+	val_smart_terrain_7_4_bandit_trader_stalker = true,
+	-- Military trader (Agroprom)
+	agr_smart_terrain_1_6_army_trader_stalker = true,
+	-- Sakharov (Yantar)
+	yan_stalker_sakharov = true,
+	-- Mercenary trader (Dead City)
+	cit_killers_merc_trader_stalker = true,
+	-- Loner trader (Zaton)
+	zat_b30_owl_stalker_trader = true,
+	-- Ashot (Jupiter)
+	jup_a6_freedom_trader_ashot = true,
+	-- Professor Hermann (Jupiter)
+	jup_b6_scientist_nuclear_physicist = true,
+	-- ISG leader (Jupiter)
+	jup_depo_isg_leader = true,
+}
+
+--- Starter bank trader of each starting community. Keys are community ids, values are bank trader specific_character ids.
+--- Renegade, greh and monolith are deliberately absent, so they have no starter bank.
+--- Monkey-patch example: set an entry in on_game_start, before the first dialogue is opened.
+starter_bank_traders = {
+	stalker = "esc_2_12_stalker_trader",
+	army = "esc_3_16_military_trader",
+	dolg = "bar_dolg_general_petrenko_stalker",
+	freedom = "mil_smart_terrain_7_10_freedom_trader_stalker",
+	csky = "mar_base_owl_stalker_trader",
+	ecolog = "yan_stalker_sakharov",
+	killer = "cit_killers_merc_trader_stalker",
+	bandit = "val_smart_terrain_7_4_bandit_trader_stalker",
+	isg = "jup_depo_isg_leader",
+}
+
+--- Goodwill with the trader's faction needed for tiers 1 to 3. Each tier counts once when the actor reaches it.
+--- Index 1 is tier 1, index 3 is tier 3. Monkey-patch example: change an entry in on_game_start, before the first bank dialogue.
+goodwill_tier_minimums = { 1000, 2000, 3000 }
+
+--- Rank names for tiers 4 and 5. Their minimum ranks are read from the game's rank settings (game_relations.ltx "rating"),
+--- so rank mods that change the thresholds are respected. Monkey-patch example: change an entry in on_game_start, before the first bank dialogue.
+rank_tier_names = { "master", "legend" }
+
+--- Trader id -> faction community, used for the goodwill tiers. This is needed because some traders use the 'trader' community,
+--- which has no goodwill. A trader with no entry gets only the rank tiers. Monkey-patch example: add an entry in on_game_start.
+bank_trader_factions = {
+	-- Sidorovich (Cordon)
+	esc_2_12_stalker_trader = "stalker",
+	-- Loris (Cordon)
+	esc_main_base_trader_mlr = "stalker",
+	-- Major Zhurov (Cordon)
+	esc_3_16_military_trader = "army",
+	-- Clear Sky trader (Great Swamps)
+	mar_base_owl_stalker_trader = "csky",
+	-- General Petrenko (Rostok)
+	bar_dolg_general_petrenko_stalker = "dolg",
+	-- Skinflint (Army Warehouses)
+	mil_smart_terrain_7_10_freedom_trader_stalker = "freedom",
+	-- Cutter (Darkscape)
+	dasc_trade_mlr = "stalker",
+	-- Bandit trader (Dark Valley)
+	val_smart_terrain_7_4_bandit_trader_stalker = "bandit",
+	-- Military trader (Agroprom)
+	agr_smart_terrain_1_6_army_trader_stalker = "army",
+	-- Sakharov (Yantar)
+	yan_stalker_sakharov = "ecolog",
+	-- Mercenary trader (Dead City)
+	cit_killers_merc_trader_stalker = "killer",
+	-- Loner trader (Zaton)
+	zat_b30_owl_stalker_trader = "stalker",
+	-- Ashot (Jupiter)
+	jup_a6_freedom_trader_ashot = "freedom",
+	-- Professor Hermann (Jupiter)
+	jup_b6_scientist_nuclear_physicist = "ecolog",
+	-- ISG leader (Jupiter)
+	jup_depo_isg_leader = "isg",
+}
+
+local BANK_BOX_SECTION = "ellion_bank_box"
+local SAVE_KEY = "ellion_trader_banking"
+local TIME_EVENT_GROUP = "ellion_trader_banking"
+local OPEN_EVENT_ID = "open_bank"
+local OPEN_RETRY_SECONDS = 0.1
+local OPEN_TIMEOUT_MS = 5000
+local STARTER_BANK_CAPACITY_KG = 150
+local BOUGHT_BANK_CAPACITY_KG = 50
+local UPGRADE_STEP_KG = 50
+local BANK_FEE_RU = 5000
+local UPGRADE_FEE_STEP_RU = 5000
+local SERVER_OBJECT_ID_LIMIT = 65534
+local PENDING_MOVE_EXPIRY_MS = 1000
+local REFUSAL_MESSAGE_INTERVAL_MS = 1000
+local REFUSAL_MESSAGE_SECONDS = 3
+local BANK_FULL_MESSAGE_ID = "st_ellion_trader_banking_full"
+local WEIGHT_UNIT_ID = "st_kg"
+local FALLBACK_TEXT_ID = "st_ellion_trader_banking_fallback"
+local BUY_OFFER_TEXT_ID = "st_ellion_trader_banking_buy_offer_npc"
+local UPGRADE_OFFER_TEXT_ID = "st_ellion_trader_banking_upgrade_offer_npc"
+
+---Saved state of one bank trader.
+---@class EllionTraderBankingBank
+---@field box_id integer|nil id of the bank box server object, nil until the box is created (at purchase, starter assignment, load, or the first opening)
+---@field is_bought boolean true when the bank was bought with the buying fee
+---@field upgrades_bought integer number of capacity upgrades bought for this bank
+
+---Saved bank state of the mod.
+---@class EllionTraderBankingData
+---@field banks table<string, EllionTraderBankingBank> bank trader specific_character id -> saved bank state
+---@field starting_community string|nil community of the actor, read at the first bank dialogue and then kept
+---@field bank_box_ids table<string, integer>|nil trader id -> box id from earlier test builds, migrated and cleared by load_state
+
+---A move into a bank that was accepted but may not be in the box yet. Holds ids and numbers only, never game objects.
+---@class EllionTraderBankingPendingMove
+---@field box_id integer id of the bank box the item is moving into
+---@field item_weight number weight of the item in kg
+---@field expires_at_ms number time_global value after which the move no longer counts
+
+---@type EllionTraderBankingData
+local bank_data = { banks = {} }
+local open_deadline_ms = 0
+
+-- Accepted moves into banks, item id -> EllionTraderBankingPendingMove.
+local pending_moves = {}
+local last_refusal_message_ms = 0
+
+-- Rank tier minimums read from the game settings, nil until the first read by get_rank_tier_minimums.
+local rank_tier_minimums_cache = nil
+-- Trader ids already logged for having no faction, so each trader logs once.
+local warned_missing_faction_trader_ids = {}
+-- Server object ids of the bank traders, trader id -> server object id. Filled by scan_trader_server_objects.
+local trader_server_object_ids = {}
+-- Set once the simulator has been scanned for the bank trader server objects. Cleared when a cached id goes stale.
+local trader_server_scan_done = false
+-- Set once the engine callbacks are registered, so repeated on_game_start calls do not register them again.
+local callbacks_installed = false
+-- Set once the inventory window hooks are installed, so repeated on_game_start calls do not wrap them again.
+local ui_hooks_installed = false
+
+---Prints one log line with the mod prefix. The message is built here with string.format inside pcall, then printf gets it with no extra args.
+---@param level_symbol string|nil "~" for warnings and fallbacks, "!" for errors, nil for plain info
+---@param format_text string format string of the message, with %s placeholders only
+---@param ... any values for the placeholders of format_text
+---@return nil
+local function log_line(level_symbol, format_text, ...)
+	local format_ok, message_text = pcall(string.format, format_text, ...)
+	if not format_ok then
+		message_text = tostring(format_text)
+	end
+	local line_prefix = "[TraderBanking] "
+	if level_symbol then
+		line_prefix = level_symbol .. " " .. line_prefix
+	end
+	printf(line_prefix .. message_text)
+end
+
+---Returns the saved state of a bank trader, creating an empty record when the trader has none yet.
+---@param trader_id string specific_character id of the bank trader
+---@return EllionTraderBankingBank bank_record the saved state of the trader
+local function get_bank_record(trader_id)
+	local existing_record = bank_data.banks[trader_id]
+	if not existing_record then
+		existing_record = { is_bought = false, upgrades_bought = 0 }
+		bank_data.banks[trader_id] = existing_record
+	end
+	return existing_record
+end
+
+---Creates the bank box of a bank trader at ownership time. Defined with the bank box helpers below, so it is declared here first.
+---@param trader_id string specific_character id of the bank trader
+---@return nil
+local create_owned_bank_box
+
+---Returns the starting community of the actor. Reads it from the actor and saves it when it is not saved yet. The starter bank box is created when it is first saved.
+---@return string|nil starting_community community of the actor at the first bank dialogue
+local function get_starting_community()
+	if bank_data.starting_community == nil then
+		bank_data.starting_community = get_actor_true_community()
+		log_line(nil, "starting community set to %s", tostring(bank_data.starting_community))
+		local starter_trader_id = starter_bank_traders[bank_data.starting_community]
+		if starter_trader_id then
+			create_owned_bank_box(starter_trader_id)
+		end
+	end
+	return bank_data.starting_community
+end
+
+---Returns true when the trader is the starter bank of the starting community of the actor.
+---@param trader_id string specific_character id of the bank trader
+---@return boolean is_starter true when the trader is the starter bank
+local function is_starter_bank(trader_id)
+	return starter_bank_traders[get_starting_community()] == trader_id
+end
+
+---Returns true when the bank of the trader is open: it is the starter bank, or it was bought.
+---@param trader_id string specific_character id of the bank trader
+---@return boolean is_open true when the actor can use the bank
+local function is_bank_open(trader_id)
+	return is_starter_bank(trader_id) or get_bank_record(trader_id).is_bought == true
+end
+
+---Parses the rank thresholds of the game_relations "rating" setting, the same way ranks.script does. Each name's minimum is the number before it.
+---@param rating_text string the "rating" value of the game_relations section, for example "novice, 3499, trainee, ..."
+---@return table<string, number> rank_minimums rank name -> minimum rank value, only for the names in the text
+local function parse_rank_minimums(rating_text)
+	local rank_minimums = {}
+	local previous_number = 0
+	for _, token_text in ipairs(parse_names(rating_text)) do
+		local token_number = tonumber(token_text)
+		if token_number then
+			previous_number = token_number
+		else
+			rank_minimums[token_text] = previous_number
+		end
+	end
+	return rank_minimums
+end
+
+---Returns the minimum rank value of each rank tier name. Reads the game's rank settings once per session and caches the result. A name not found logs once and that tier counts as not achieved.
+---@return table<string, number|nil> tier_minimums rank tier name -> minimum rank value, nil when the name is not in the game's rank settings
+local function get_rank_tier_minimums()
+	if rank_tier_minimums_cache then
+		return rank_tier_minimums_cache
+	end
+	local game_rank_minimums = parse_rank_minimums(ini_sys:r_string_ex("game_relations", "rating"))
+	local tier_minimums = {}
+	for _, rank_tier_name in ipairs(rank_tier_names) do
+		local minimum_rank = game_rank_minimums[rank_tier_name]
+		if minimum_rank == nil then
+			log_line("~", "rank %s is not in the game rank settings, that tier can't be reached", tostring(rank_tier_name))
+		end
+		tier_minimums[rank_tier_name] = minimum_rank
+	end
+	rank_tier_minimums_cache = tier_minimums
+	return tier_minimums
+end
+
+---Returns the goodwill of the actor with a faction, with the same call vanilla uses for actor goodwill with a faction. Returns 0 when the faction is nil or the call fails.
+---@param faction_community string|nil community id of the faction
+---@return number goodwill_value goodwill of the faction towards the actor, 0 when unknown
+function get_faction_goodwill(faction_community)
+	if faction_community == nil then
+		return 0
+	end
+	local goodwill_ok, goodwill_or_error = pcall(relation_registry.community_goodwill, faction_community, AC_ID)
+	if not goodwill_ok then
+		log_line("!", "goodwill of faction %s failed: %s", tostring(faction_community), tostring(goodwill_or_error))
+		return 0
+	end
+	return goodwill_or_error or 0
+end
+
+---Counts the goodwill and rank tiers the actor has reached for a bank trader. Each tier counts once, so the result is 0 to 5.
+---@param trader_id string specific_character id of the bank trader
+---@return integer achieved_tier_count number of tiers reached, 0 to 5
+function get_achieved_tier_count(trader_id)
+	local achieved_tier_count = 0
+	local trader_faction = bank_trader_factions[trader_id]
+	if trader_faction then
+		local faction_goodwill = get_faction_goodwill(trader_faction)
+		for _, goodwill_minimum in ipairs(goodwill_tier_minimums) do
+			if faction_goodwill >= goodwill_minimum then
+				achieved_tier_count = achieved_tier_count + 1
+			end
+		end
+	elseif not warned_missing_faction_trader_ids[trader_id] then
+		warned_missing_faction_trader_ids[trader_id] = true
+		log_line("~", "trader %s has no faction in bank_trader_factions, only rank tiers count", tostring(trader_id))
+	end
+	local actor_rank = db.actor:character_rank()
+	local rank_tier_minimums = get_rank_tier_minimums()
+	for _, rank_tier_name in ipairs(rank_tier_names) do
+		local minimum_rank = rank_tier_minimums[rank_tier_name]
+		if minimum_rank ~= nil and actor_rank >= minimum_rank then
+			achieved_tier_count = achieved_tier_count + 1
+		end
+	end
+	return achieved_tier_count
+end
+
+---Returns how many upgrades the bank of the trader may take in total: one per achieved tier, for the starter and bought banks alike.
+---@param trader_id string specific_character id of the bank trader
+---@return integer allowed_upgrades number of upgrades the bank may take in total
+local function get_allowed_upgrades(trader_id)
+	return get_achieved_tier_count(trader_id)
+end
+
+---Returns the capacity of the bank of the trader: the base capacity plus the upgrades bought.
+---@param trader_id string specific_character id of the bank trader
+---@return number capacity_kg maximum weight the bank accepts in kg
+local function get_trader_capacity_kg(trader_id)
+	local base_capacity_kg = BOUGHT_BANK_CAPACITY_KG
+	if is_starter_bank(trader_id) then
+		base_capacity_kg = STARTER_BANK_CAPACITY_KG
+	end
+	return base_capacity_kg + get_bank_record(trader_id).upgrades_bought * UPGRADE_STEP_KG
+end
+
+---Returns the weight cap of a bank in kg. Monkey-patch example, in on_game_start:
+---local original_get_bank_capacity_kg = ellion_trader_banking.get_bank_capacity_kg
+---ellion_trader_banking.get_bank_capacity_kg = function(box_id) return original_get_bank_capacity_kg(box_id) + 50 end
+---@param box_id integer id of the bank box server object
+---@return number capacity_kg maximum weight the bank accepts in kg
+function get_bank_capacity_kg(box_id)
+	for trader_id, bank_record in pairs(bank_data.banks) do
+		if bank_record.box_id == box_id then
+			return get_trader_capacity_kg(trader_id)
+		end
+	end
+	log_line("~", "no bank has box %s, using the bought bank capacity", tostring(box_id))
+	return BOUGHT_BANK_CAPACITY_KG
+end
+
+---Returns the weight in kg that a bank keeps room for, on top of the items stored in its box. It is 0 here. Other scripts wrap it in on_game_start to reserve bank space, for example for the items of an unsent shipment. Call the original once and add to its result. Monkey-patch example, in on_game_start of your own script:
+---local original_get_reserved_weight_kg = ellion_trader_banking.get_reserved_weight_kg
+---ellion_trader_banking.get_reserved_weight_kg = function(trader_id) return original_get_reserved_weight_kg(trader_id) + 5 end
+---@param trader_id string specific_character id of the bank trader
+---@return number reserved_weight_kg weight in kg kept free in the bank, on top of the stored items
+function get_reserved_weight_kg(trader_id)
+	return 0
+end
+
+---Returns true when the box id is the bank box of a bank trader. Used by ellion_trader_banking_depletion so banks are never robbed. A bank with no box yet is not matched.
+---@param box_id integer id of the box server object
+---@return boolean is_bank true when a bank of a trader uses this box id
+function is_bank_box_id(box_id)
+	for _, bank_record in pairs(bank_data.banks) do
+		if bank_record.box_id == box_id then
+			return true
+		end
+	end
+	return false
+end
+
+---Returns true when the actor owns the bank of a trader: it is the starter bank, or it was bought. Read-only, used by ellion_trader_banking_courier.
+---Returns false for an id that is not a bank trader.
+---@param trader_id string specific_character id of the bank trader
+---@return boolean is_owned true when the bank of the trader is open for the actor
+function is_bank_owned(trader_id)
+	return bank_traders[trader_id] ~= nil and is_bank_open(trader_id)
+end
+
+---Returns the speaker of a dialogue that is not the actor.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return game_object npc_object the speaker whose id is not AC_ID
+local function get_npc_from_speakers(first_speaker, second_speaker)
+	if first_speaker:id() == AC_ID then
+		return second_speaker
+	end
+	return first_speaker
+end
+
+---Returns the NPC of the dialogue. Uses the speakers when the engine passes them, otherwise the NPC that is talking to the actor, because the engine passes no speakers to a script_text on the first phrase.
+---@param first_speaker game_object|nil first speaker of the dialogue, nil on a first-phrase script_text
+---@param second_speaker game_object|nil second speaker of the dialogue, nil on a first-phrase script_text
+---@return game_object|nil npc_object the NPC of the dialogue, nil when none is found
+local function resolve_dialog_npc(first_speaker, second_speaker)
+	if first_speaker and second_speaker then
+		return get_npc_from_speakers(first_speaker, second_speaker)
+	end
+	return mob_trade.GetTalkingNpc()
+end
+
+---Returns the specific_character id of the NPC when bank_traders holds it. Runs under the callers' pcall.
+---@param npc_object game_object|nil the NPC talked to
+---@return string|nil trader_id the profile id of the NPC when it has a bank, nil otherwise
+local function get_bank_trader_id(npc_object)
+	if not npc_object then
+		return nil
+	end
+	local profile_id = npc_object:profile_name()
+	if bank_traders[profile_id] then
+		return profile_id
+	end
+	return nil
+end
+
+---Forces a bank box strictly online, as bind_container does, so it stays loaded while the actor is away.
+---@param box_id integer id of the bank box server object
+---@return nil
+local function force_box_online(box_id)
+	alife():set_switch_online(box_id, true)
+	alife():set_switch_offline(box_id, false)
+end
+
+---Returns the specific_character id of a server object when it is a stalker, nil for every other object. Runs under the callers' pcall.
+---@param server_object cse_alife_object server object of the simulator
+---@return string|nil profile_id specific_character id of the stalker, nil when the object is not a stalker or has no profile
+local function get_server_profile_id(server_object)
+	if not IsStalker(nil, server_object:clsid()) then
+		return nil
+	end
+	local profile_ok, profile_id = pcall(server_object.profile_name, server_object)
+	if not profile_ok then
+		return nil
+	end
+	return profile_id
+end
+
+---Scans every server object id once and caches the ids of the bank traders. The profile of a trader is its specific_character id. Runs under the callers' pcall.
+---@return nil
+local function scan_trader_server_objects()
+	trader_server_scan_done = true
+	for object_id = 1, SERVER_OBJECT_ID_LIMIT do
+		local server_object = alife_object(object_id)
+		if server_object then
+			local profile_id = get_server_profile_id(server_object)
+			if profile_id and bank_traders[profile_id] then
+				trader_server_object_ids[profile_id] = object_id
+			end
+		end
+	end
+end
+
+---Returns the server object of a bank trader, or nil when the trader has none. Uses the cached id while it is valid, otherwise scans the simulator once. Runs under the callers' pcall.
+---@param trader_id string specific_character id of the bank trader
+---@return cse_alife_object|nil server_object server object of the trader, nil when it is not found
+local function get_trader_server_object(trader_id)
+	local cached_object_id = trader_server_object_ids[trader_id]
+	if cached_object_id then
+		local cached_object = alife_object(cached_object_id)
+		if cached_object and get_server_profile_id(cached_object) == trader_id then
+			return cached_object
+		end
+		trader_server_object_ids[trader_id] = nil
+		trader_server_scan_done = false
+	end
+	if not trader_server_scan_done then
+		scan_trader_server_objects()
+	end
+	local found_object_id = trader_server_object_ids[trader_id]
+	if found_object_id == nil then
+		return nil
+	end
+	return alife_object(found_object_id)
+end
+
+---Returns the alive state of a bank trader from its server object. Monkey-patchable: replace it in on_game_start and call the saved original once to keep the base value.
+---@param trader_id string specific_character id of the bank trader
+---@return boolean|nil is_alive true when the trader is alive, false when it is dead, nil when its server object is not found
+function is_bank_trader_alive(trader_id)
+	local trader_server_object = get_trader_server_object(trader_id)
+	if not trader_server_object then
+		return nil
+	end
+	return trader_server_object:alive()
+end
+
+--- Read-only. Returns the server object id of a bank trader, so another script can reach it with alife_object(id).
+--- Store the id, not the server object, and fetch the object again in each callback. The id is nil when the trader is not found.
+--- Example from another script: local trader_object_id = ellion_trader_banking.get_bank_trader_server_object_id(trader_id)
+---@param trader_id string specific_character id of the bank trader
+---@return integer|nil server_object_id id of the server object of the trader, nil when it is not found
+function get_bank_trader_server_object_id(trader_id)
+	local trader_server_object = get_trader_server_object(trader_id)
+	if not trader_server_object then
+		return nil
+	end
+	return trader_server_object.id
+end
+
+---Returns true when the server object is on a game vertex of another level than the actor.
+---@param server_object cse_alife_object server object of the simulator
+---@return boolean is_other_level true when the object is on another level
+local function is_on_other_level(server_object)
+	local object_level_id = game_graph():vertex(server_object.m_game_vertex_id):level_id()
+	return object_level_id ~= alife():level_id()
+end
+
+---Returns where a new bank box of a trader goes. A trader on another level gets the box at its own position, level vertex and game vertex. Otherwise the box goes to the corner of the actor's level, with the actor's level vertex and game vertex. Both are raised 50 m, so the box stays out of the way.
+---@param trader_id string specific_character id of the bank trader
+---@return vector box_position position of the new box
+---@return integer box_level_vertex_id level vertex id of the new box
+---@return integer box_game_vertex_id game vertex id of the new box
+local function get_new_box_placement(trader_id)
+	local trader_server_object = get_trader_server_object(trader_id)
+	if trader_server_object and is_on_other_level(trader_server_object) then
+		local trader_box_position = vec_set(trader_server_object.position)
+		trader_box_position.y = trader_box_position.y + 50
+		return trader_box_position, trader_server_object.m_level_vertex_id, trader_server_object.m_game_vertex_id
+	end
+	local box_position = vec_set(level.get_bounding_volume().min)
+	box_position.y = box_position.y + 50
+	return box_position, db.actor:level_vertex_id(), db.actor:game_vertex_id()
+end
+
+---Returns true when a saved box id is still a bank box on the server.
+---@param box_id integer id of the bank box server object
+---@return boolean is_valid true when the server object exists, is a box and has the bank box section
+local function is_saved_bank_box_valid(box_id)
+	local saved_box = alife_object(box_id)
+	return saved_box ~= nil and IsInvbox(nil, saved_box:clsid()) and saved_box:section_name() == BANK_BOX_SECTION
+end
+
+---Creates the hidden bank box of a bank trader, saves its id in the bank record and forces the box online. Runs under the callers' pcall.
+---@param trader_id string specific_character id of the bank trader
+---@return integer|nil box_id id of the new bank box, nil when it can't be created
+local function create_bank_box(trader_id)
+	local box_position, box_level_vertex_id, box_game_vertex_id = get_new_box_placement(trader_id)
+	local new_box = alife_create(BANK_BOX_SECTION, box_position, box_level_vertex_id, box_game_vertex_id)
+	if not new_box then
+		log_line("!", "could not create a bank box for trader %s", tostring(trader_id))
+		return nil
+	end
+	get_bank_record(trader_id).box_id = new_box.id
+	force_box_online(new_box.id)
+	log_line(nil, "created bank box %s for trader %s", tostring(new_box.id), tostring(trader_id))
+	return new_box.id
+end
+
+---Returns the bank box id of a bank trader: the saved box when it still exists. When there is none and should_create is true, creates the box, saves its id and forces it online. Monkey-patch example, in on_game_start of your own script:
+---local box_id = ellion_trader_banking.get_bank_box_id("esc_2_12_stalker_trader", false)
+---Returns nil for a trader that is not a bank trader.
+---@param trader_id string specific_character id of the bank trader
+---@param should_create boolean|nil true to create the box when the trader has none
+---@return integer|nil box_id id of the bank box, nil when there is no box and none is created
+function get_bank_box_id(trader_id, should_create)
+	if not bank_traders[trader_id] then
+		log_line("~", "get_bank_box_id called for trader %s, which is not a bank trader", tostring(trader_id))
+		return nil
+	end
+	local saved_record = bank_data.banks[trader_id]
+	local saved_box_id = saved_record and saved_record.box_id
+	if saved_box_id and is_saved_bank_box_valid(saved_box_id) then
+		return saved_box_id
+	end
+	if not should_create then
+		return nil
+	end
+	if saved_box_id then
+		log_line("!", "bank box %s of trader %s is missing or not a box, its items are lost", tostring(saved_box_id), tostring(trader_id))
+	end
+	return create_bank_box(trader_id)
+end
+
+---Creates the bank box of a bank trader when the bank has none. Skips with a warning when the trader's server object is not found, so lazy creation on open handles it. Runs under pcall through create_owned_bank_box.
+---@param trader_id string specific_character id of the bank trader
+---@return nil
+local function run_create_owned_bank_box(trader_id)
+	local saved_record = bank_data.banks[trader_id]
+	if saved_record and saved_record.box_id then
+		return
+	end
+	if not get_trader_server_object(trader_id) then
+		log_line("~", "server object of trader %s not found, its bank box is created when the bank is first opened", tostring(trader_id))
+		return
+	end
+	get_bank_box_id(trader_id, true)
+end
+
+---Creates the bank box of a bank trader at ownership time. A failure is logged and never breaks the buy or the load that calls it.
+---@param trader_id string specific_character id of the bank trader
+---@return nil
+create_owned_bank_box = function(trader_id)
+	local create_ok, error_text = pcall(run_create_owned_bank_box, trader_id)
+	if not create_ok then
+		log_line("!", "bank box creation for trader %s failed: %s", tostring(trader_id), tostring(error_text))
+	end
+end
+
+---Sums the weight of the items stored in a bank box and collects their ids.
+---@param box_object game_object the bank box
+---@return number stored_weight total weight of the stored items in kg
+---@return table<integer, boolean> stored_item_ids set of the stored item ids, keys are ids and values are true
+local function get_box_stored_weight(box_object)
+	local stored_weight = 0
+	local stored_item_ids = {}
+	---Adds one stored item to the running weight and the id set.
+	---@param box_owner game_object the box, passed by iterate_inventory_box
+	---@param stored_item game_object an item stored in the box
+	---@return nil
+	local function add_stored_item(box_owner, stored_item)
+		stored_weight = stored_weight + stored_item:weight()
+		stored_item_ids[stored_item:id()] = true
+	end
+	box_object:iterate_inventory_box(add_stored_item)
+	return stored_weight, stored_item_ids
+end
+
+---Drops expired and already stored pending moves, then sums the weight of the pending moves still open for a bank.
+---@param box_id integer id of the bank box server object
+---@param stored_item_ids table<integer, boolean> set of the item ids already stored in the box
+---@return number pending_weight total weight of the open pending moves into the box in kg
+local function get_pending_weight(box_id, stored_item_ids)
+	local now_ms = time_global()
+	local pending_weight = 0
+	for item_id, pending_move in pairs(pending_moves) do
+		if stored_item_ids[item_id] or now_ms > pending_move.expires_at_ms then
+			pending_moves[item_id] = nil
+		elseif pending_move.box_id == box_id then
+			pending_weight = pending_weight + pending_move.item_weight
+		end
+	end
+	return pending_weight
+end
+
+---Returns the weight a bank box keeps room for, through get_reserved_weight_kg. The trader is found from the box the same way get_bank_capacity_kg finds it. A box that no bank uses reserves 0. A failing hook counts as 0 and logs "!", so a broken wrapper never blocks the bank.
+---@param box_id integer id of the bank box server object
+---@return number reserved_weight_kg weight in kg kept free for the bank, 0 when none
+local function get_box_reserved_weight_kg(box_id)
+	for trader_id, bank_record in pairs(bank_data.banks) do
+		if bank_record.box_id == box_id then
+			local hook_ok, reserved_or_error = pcall(get_reserved_weight_kg, trader_id)
+			if not hook_ok then
+				log_line("!", "get_reserved_weight_kg failed for trader %s, reserved weight counted as 0: %s", tostring(trader_id), tostring(reserved_or_error))
+				return 0
+			end
+			if type(reserved_or_error) ~= "number" then
+				log_line("!", "get_reserved_weight_kg returned a %s for trader %s, reserved weight counted as 0", type(reserved_or_error), tostring(trader_id))
+				return 0
+			end
+			return reserved_or_error
+		end
+	end
+	return 0
+end
+
+---Decides whether an item move into a bank is refused, and records accepted moves as pending. The reserved weight of the bank counts toward its capacity. Runs under pcall through On_Item_Exchange.
+---@param npc_from game_object the object the item leaves
+---@param npc_to game_object the object the item goes to
+---@param item_object game_object the item being moved
+---@return boolean is_refused true when the move would overfill the bank
+---@return number|nil capacity_kg capacity of the bank when refused, nil otherwise
+local function check_item_move(npc_from, npc_to, item_object)
+	if npc_from:id() ~= AC_ID or npc_to:section() ~= BANK_BOX_SECTION then
+		return false, nil
+	end
+	local box_id = npc_to:id()
+	local capacity_kg = get_bank_capacity_kg(box_id)
+	local item_weight = item_object:weight()
+	local stored_weight, stored_item_ids = get_box_stored_weight(npc_to)
+	local pending_weight = get_pending_weight(box_id, stored_item_ids)
+	local reserved_weight = get_box_reserved_weight_kg(box_id)
+	local total_weight = stored_weight + pending_weight + reserved_weight + item_weight
+	if total_weight > capacity_kg then
+		return true, capacity_kg
+	end
+	pending_moves[item_object:id()] = {
+		box_id = box_id,
+		item_weight = item_weight,
+		expires_at_ms = time_global() + PENDING_MOVE_EXPIRY_MS,
+	}
+	return false, nil
+end
+
+---Shows the bank full refusal message, at most once per REFUSAL_MESSAGE_INTERVAL_MS. Runs under pcall through On_Item_Exchange.
+---@param capacity_kg number capacity of the bank in kg
+---@return nil
+local function show_bank_full_message(capacity_kg)
+	local now_ms = time_global()
+	if now_ms - last_refusal_message_ms < REFUSAL_MESSAGE_INTERVAL_MS then
+		return
+	end
+	last_refusal_message_ms = now_ms
+	actor_menu.set_msg(1, string.format(game.translate_string(BANK_FULL_MESSAGE_ID), tostring(capacity_kg)), REFUSAL_MESSAGE_SECONDS)
+end
+
+---Sets the weight label of a loot screen with a bank partner to the stored weight plus the reserved weight, and the max weight label to the bank capacity. Runs under pcall through finish_update_weight.
+---@param inventory_window table the UIInventory window
+---@return nil
+local function update_bank_weight_label(inventory_window)
+	if inventory_window.mode ~= "loot" or not inventory_window.npc_weight_max then
+		return
+	end
+	local partner_object = inventory_window:GetPartner()
+	if not partner_object or partner_object:section() ~= BANK_BOX_SECTION then
+		return
+	end
+	local stored_weight = get_box_stored_weight(partner_object)
+	local reserved_weight = get_box_reserved_weight_kg(partner_object:id())
+	if inventory_window.npc_weight then
+		inventory_window.npc_weight:SetText(string.format("%.1f %s", stored_weight + reserved_weight, game.translate_string(WEIGHT_UNIT_ID)))
+	end
+	inventory_window.npc_weight_max:Show(true)
+	inventory_window.npc_weight_max:SetText(string.format("(max %s %s)", tostring(get_bank_capacity_kg(partner_object:id())), game.translate_string(WEIGHT_UNIT_ID)))
+end
+
+---Runs the bank label update under pcall and passes the original UpdateWeight return values through.
+---@param inventory_window table the UIInventory window whose weight was updated
+---@param ... any return values of the original UpdateWeight
+---@return any ... the return values of the original UpdateWeight
+local function finish_update_weight(inventory_window, ...)
+	local label_ok, label_error = pcall(update_bank_weight_label, inventory_window)
+	if not label_ok then
+		log_line("!", "bank weight label failed: %s", tostring(label_error))
+	end
+	return ...
+end
+
+---Runs the bank open once the HUD is free and the box is loaded. Runs under pcall through open_bank_when_ready.
+---@param box_id integer id of the bank box server object
+---@return boolean finished true when the time event is done, false to retry on the next tick
+local function run_open_bank_when_ready(box_id)
+	if not db.actor then
+		return true
+	end
+	if time_global() > open_deadline_ms then
+		log_line("!", "bank box %s did not open before the timeout", tostring(box_id))
+		return true
+	end
+	local box_object = level.object_by_id(box_id)
+	if not actor_menu.is_hud_free() or box_object == nil then
+		ResetTimeEvent(TIME_EVENT_GROUP, OPEN_EVENT_ID, OPEN_RETRY_SECONDS)
+		return false
+	end
+	hide_hud_inventory()
+	box_object:use(db.actor)
+	log_line(nil, "opened bank box %s", tostring(box_id))
+	return true
+end
+
+---Time event that opens the bank box once the HUD is free. An error ends the event, so it never loops on a failure.
+---@param box_id integer id of the bank box server object, passed by CreateTimeEvent
+---@return boolean finished true when the time event is done, false to retry on the next tick
+local function open_bank_when_ready(box_id)
+	local body_ok, finished_or_error = pcall(run_open_bank_when_ready, box_id)
+	if not body_ok then
+		log_line("!", "bank open failed: %s", tostring(finished_or_error))
+		return true
+	end
+	return finished_or_error
+end
+
+---Resolves the bank of the NPC, saves its box id, and schedules the box to open. Runs under pcall through open_bank.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return nil
+local function run_open_bank(first_speaker, second_speaker)
+	local npc_object = get_npc_from_speakers(first_speaker, second_speaker)
+	local trader_id = get_bank_trader_id(npc_object)
+	if not trader_id then
+		log_line("~", "open_bank called for an NPC without a bank")
+		return
+	end
+	local box_id = get_bank_box_id(trader_id, true)
+	if not box_id then
+		log_line("!", "open_bank stopped, no bank box for trader %s", tostring(trader_id))
+		return
+	end
+	get_bank_record(trader_id).box_id = box_id
+	force_box_online(box_id)
+	open_deadline_ms = time_global() + OPEN_TIMEOUT_MS
+	CreateTimeEvent(TIME_EVENT_GROUP, OPEN_EVENT_ID, 0, open_bank_when_ready, box_id)
+end
+
+---Dialogue action: opens the hidden bank box of the NPC as a loot screen.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return nil
+function open_bank(first_speaker, second_speaker)
+	local action_ok, error_text = pcall(run_open_bank, first_speaker, second_speaker)
+	if not action_ok then
+		log_line("!", "open_bank failed: %s", tostring(error_text))
+	end
+end
+
+---Returns the bank trader id of the NPC of the dialogue. Runs under the callers' pcall.
+---@param first_speaker game_object|nil first speaker of the dialogue
+---@param second_speaker game_object|nil second speaker of the dialogue
+---@return string|nil trader_id specific_character id of the NPC when it is a bank trader, nil otherwise
+local function get_dialog_bank_trader_id(first_speaker, second_speaker)
+	local npc_object = resolve_dialog_npc(first_speaker, second_speaker)
+	if not npc_object then
+		return nil
+	end
+	return get_bank_trader_id(npc_object)
+end
+
+---Returns true when the bank of the trader can be bought: it is not open. Every bank trader sells its bank for the buying fee, with no tier needed.
+---@param trader_id string specific_character id of the bank trader
+---@return boolean can_buy true when the bank may be bought
+local function is_bank_buyable(trader_id)
+	return not is_bank_open(trader_id)
+end
+
+---Returns true when the bank of the trader can take an upgrade: it is open, and it has upgrades left under its allowed count.
+---@param trader_id string specific_character id of the bank trader
+---@return boolean can_upgrade true when an upgrade may be bought
+local function is_bank_upgradable(trader_id)
+	return is_bank_open(trader_id) and get_bank_record(trader_id).upgrades_bought < get_allowed_upgrades(trader_id)
+end
+
+---Returns the price of the next upgrade of the bank of the trader. The first upgrade costs UPGRADE_FEE_STEP_RU, and each later one costs one step more.
+---@param trader_id string specific_character id of the bank trader
+---@return integer upgrade_fee_ru money price of the next upgrade in RU
+local function get_upgrade_fee_ru(trader_id)
+	return UPGRADE_FEE_STEP_RU * (get_bank_record(trader_id).upgrades_bought + 1)
+end
+
+---Returns true when the actor has enough money for the buying fee.
+---@return boolean has_fee true when the money of the actor is at least BANK_FEE_RU
+local function actor_has_bank_fee()
+	return db.actor:money() >= BANK_FEE_RU
+end
+
+---Returns the opposite of actor_has_bank_fee.
+---@return boolean lacks_fee true when the money of the actor is below BANK_FEE_RU
+local function actor_lacks_bank_fee()
+	return not actor_has_bank_fee()
+end
+
+---Returns true when the actor has enough money for the next upgrade of the bank of the trader.
+---@param trader_id string specific_character id of the bank trader
+---@return boolean has_fee true when the money of the actor is at least get_upgrade_fee_ru(trader_id)
+local function actor_has_upgrade_fee(trader_id)
+	return db.actor:money() >= get_upgrade_fee_ru(trader_id)
+end
+
+---Dialogue precondition check: true when the NPC of the dialogue is a bank trader whose bank is open. Runs under pcall through can_use_bank.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean can_use True when the bank dialogue may be shown
+local function evaluate_can_use_bank(first_speaker, second_speaker)
+	local trader_id = get_dialog_bank_trader_id(first_speaker, second_speaker)
+	return trader_id ~= nil and is_bank_open(trader_id)
+end
+
+---Dialogue precondition check: true when the NPC of the dialogue is a bank trader whose bank can be bought. Runs under pcall through can_buy_bank.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean can_buy True when the buy dialogue may be shown
+local function evaluate_can_buy_bank(first_speaker, second_speaker)
+	local trader_id = get_dialog_bank_trader_id(first_speaker, second_speaker)
+	return trader_id ~= nil and is_bank_buyable(trader_id)
+end
+
+---Dialogue precondition check: true when the NPC of the dialogue is a bank trader whose bank can take an upgrade. Runs under pcall through can_upgrade_bank.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean can_upgrade True when the upgrade dialogue may be shown
+local function evaluate_can_upgrade_bank(first_speaker, second_speaker)
+	local trader_id = get_dialog_bank_trader_id(first_speaker, second_speaker)
+	return trader_id ~= nil and is_bank_upgradable(trader_id)
+end
+
+---Dialogue precondition check: true when the NPC of the dialogue is a bank trader and the actor can pay the next upgrade of its bank. Runs under pcall through has_upgrade_fee.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean has_fee True when the actor can pay the next upgrade fee of the bank of the NPC
+local function evaluate_has_upgrade_fee(first_speaker, second_speaker)
+	local trader_id = get_dialog_bank_trader_id(first_speaker, second_speaker)
+	return trader_id ~= nil and actor_has_upgrade_fee(trader_id)
+end
+
+---Dialogue precondition check: true when the NPC of the dialogue is a bank trader and the actor can't pay the next upgrade of its bank. Runs under pcall through lacks_upgrade_fee.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean lacks_fee True when the actor can't pay the next upgrade fee of the bank of the NPC
+local function evaluate_lacks_upgrade_fee(first_speaker, second_speaker)
+	local trader_id = get_dialog_bank_trader_id(first_speaker, second_speaker)
+	return trader_id ~= nil and not actor_has_upgrade_fee(trader_id)
+end
+
+---Runs a dialogue precondition under pcall. A failure logs an error and fails closed.
+---@param precondition_name string name of the precondition, used in the log line
+---@param precondition_body fun(first_speaker: game_object, second_speaker: game_object): boolean the check to run
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean passes true when the precondition holds
+local function run_precondition(precondition_name, precondition_body, first_speaker, second_speaker)
+	local check_ok, result_or_error = pcall(precondition_body, first_speaker, second_speaker)
+	if not check_ok then
+		log_line("!", "%s precondition failed: %s", precondition_name, tostring(result_or_error))
+		return false
+	end
+	return result_or_error == true
+end
+
+---Dialogue precondition: true when the NPC of the dialogue has an open bank.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean can_use True when the bank dialogue may be shown
+function can_use_bank(first_speaker, second_speaker)
+	return run_precondition("can_use_bank", evaluate_can_use_bank, first_speaker, second_speaker)
+end
+
+---Dialogue precondition: true when the NPC of the dialogue has a bank that can be bought.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean can_buy True when the buy dialogue may be shown
+function can_buy_bank(first_speaker, second_speaker)
+	return run_precondition("can_buy_bank", evaluate_can_buy_bank, first_speaker, second_speaker)
+end
+
+---Dialogue precondition: true when the NPC of the dialogue has a bank that can take an upgrade.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean can_upgrade True when the upgrade dialogue may be shown
+function can_upgrade_bank(first_speaker, second_speaker)
+	return run_precondition("can_upgrade_bank", evaluate_can_upgrade_bank, first_speaker, second_speaker)
+end
+
+---Dialogue precondition: true when the actor has enough money for the buying fee.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean has_fee True when the actor can pay the buying fee
+function has_bank_fee(first_speaker, second_speaker)
+	return run_precondition("has_bank_fee", actor_has_bank_fee, first_speaker, second_speaker)
+end
+
+---Dialogue precondition: true when the actor does not have enough money for the buying fee.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean lacks_fee True when the actor can't pay the buying fee
+function lacks_bank_fee(first_speaker, second_speaker)
+	return run_precondition("lacks_bank_fee", actor_lacks_bank_fee, first_speaker, second_speaker)
+end
+
+---Dialogue precondition: true when the NPC of the dialogue is a bank trader and the actor has enough money for the next upgrade of its bank.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean has_fee True when the actor can pay the next upgrade fee, false when the NPC has no bank
+function has_upgrade_fee(first_speaker, second_speaker)
+	return run_precondition("has_upgrade_fee", evaluate_has_upgrade_fee, first_speaker, second_speaker)
+end
+
+---Dialogue precondition: true when the NPC of the dialogue is a bank trader and the actor does not have enough money for the next upgrade of its bank.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return boolean lacks_fee True when the actor can't pay the next upgrade fee, false when the NPC has no bank
+function lacks_upgrade_fee(first_speaker, second_speaker)
+	return run_precondition("lacks_upgrade_fee", evaluate_lacks_upgrade_fee, first_speaker, second_speaker)
+end
+
+---Runs a dialogue action under pcall. A failure logs an error and nothing else happens.
+---@param action_name string name of the action, used in the log line
+---@param action_body fun(first_speaker: game_object, second_speaker: game_object): nil the action to run
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return nil
+local function run_dialog_action(action_name, action_body, first_speaker, second_speaker)
+	local action_ok, error_text = pcall(action_body, first_speaker, second_speaker)
+	if not action_ok then
+		log_line("!", "%s failed: %s", action_name, tostring(error_text))
+	end
+end
+
+---Charges the buying fee and marks the bank of the NPC as bought. Re-checks the buy rules and the fee first. Runs under pcall through buy_bank.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return nil
+local function run_buy_bank(first_speaker, second_speaker)
+	local trader_id = get_dialog_bank_trader_id(first_speaker, second_speaker)
+	if not trader_id then
+		log_line("~", "buy_bank called for an NPC without a bank")
+		return
+	end
+	if not is_bank_buyable(trader_id) or not actor_has_bank_fee() then
+		log_line("~", "buy_bank refused for trader %s", tostring(trader_id))
+		return
+	end
+	dialogs.relocate_money_from_actor(first_speaker, second_speaker, BANK_FEE_RU)
+	get_bank_record(trader_id).is_bought = true
+	create_owned_bank_box(trader_id)
+	log_line(nil, "bought the bank of trader %s", tostring(trader_id))
+end
+
+---Dialogue action: charges the buying fee and opens the bank of the NPC for the actor. Re-checks the buy rules and the fee first.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return nil
+function buy_bank(first_speaker, second_speaker)
+	run_dialog_action("buy_bank", run_buy_bank, first_speaker, second_speaker)
+end
+
+---Charges the fee of the next upgrade and adds one upgrade to the bank of the NPC. Re-checks the upgrade rules and that fee first. Runs under pcall through upgrade_bank.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return nil
+local function run_upgrade_bank(first_speaker, second_speaker)
+	local trader_id = get_dialog_bank_trader_id(first_speaker, second_speaker)
+	if not trader_id then
+		log_line("~", "upgrade_bank called for an NPC without a bank")
+		return
+	end
+	-- Read before the upgrade count is incremented, so this is the price shown for this upgrade.
+	local upgrade_fee_ru = get_upgrade_fee_ru(trader_id)
+	if not is_bank_upgradable(trader_id) or db.actor:money() < upgrade_fee_ru then
+		log_line("~", "upgrade_bank refused for trader %s", tostring(trader_id))
+		return
+	end
+	dialogs.relocate_money_from_actor(first_speaker, second_speaker, upgrade_fee_ru)
+	local bank_record = get_bank_record(trader_id)
+	bank_record.upgrades_bought = bank_record.upgrades_bought + 1
+	log_line(nil, "upgraded the bank of trader %s to %s kg", tostring(trader_id), tostring(get_trader_capacity_kg(trader_id)))
+end
+
+---Dialogue action: charges the fee of the next upgrade and adds one upgrade to the bank of the NPC. Re-checks the upgrade rules and that fee first.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return nil
+function upgrade_bank(first_speaker, second_speaker)
+	run_dialog_action("upgrade_bank", run_upgrade_bank, first_speaker, second_speaker)
+end
+
+---Builds the buy offer line of the NPC with the buying fee and the capacity of a bought bank. A bank that can be bought is never the starter bank, so it starts at BOUGHT_BANK_CAPACITY_KG. Runs under pcall through get_buy_offer_text.
+---@return string text translated buy offer line with the fee and the capacity
+local function build_buy_offer_text()
+	return string.format(game.translate_string(BUY_OFFER_TEXT_ID), tostring(BANK_FEE_RU), tostring(BOUGHT_BANK_CAPACITY_KG))
+end
+
+---Builds the upgrade offer line of the NPC with the fee of the next upgrade of the bank of the NPC and the upgrade step. When the NPC is not a bank trader, it logs and returns the fallback line instead of a price. Runs under pcall through get_upgrade_offer_text.
+---@param first_speaker game_object|nil first speaker of the dialogue
+---@param second_speaker game_object|nil second speaker of the dialogue
+---@return string text translated upgrade offer line with the fee and the step, or the fallback line
+local function build_upgrade_offer_text(first_speaker, second_speaker)
+	local trader_id = get_dialog_bank_trader_id(first_speaker, second_speaker)
+	if not trader_id then
+		log_line("~", "upgrade offer text has no bank trader, showing the fallback line")
+		return game.translate_string(FALLBACK_TEXT_ID)
+	end
+	return string.format(game.translate_string(UPGRADE_OFFER_TEXT_ID), tostring(get_upgrade_fee_ru(trader_id)), tostring(UPGRADE_STEP_KG))
+end
+
+---Runs a script text builder under pcall. A failure logs an error and returns the translated fallback line.
+---@param text_name string name of the text, used in the log line
+---@param text_body fun(first_speaker: game_object, second_speaker: game_object): string the builder to run
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return string text translated text, or the translated fallback when the builder fails
+local function run_script_text(text_name, text_body, first_speaker, second_speaker)
+	local text_ok, text_or_error = pcall(text_body, first_speaker, second_speaker)
+	if not text_ok then
+		log_line("!", "%s failed: %s", text_name, tostring(text_or_error))
+		return game.translate_string(FALLBACK_TEXT_ID)
+	end
+	return text_or_error
+end
+
+---Dialogue script_text: the buy offer line of the NPC with the buying fee and the capacity of a bought bank, asking the actor to confirm.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return string text translated buy offer line
+function get_buy_offer_text(first_speaker, second_speaker)
+	return run_script_text("get_buy_offer_text", build_buy_offer_text, first_speaker, second_speaker)
+end
+
+---Dialogue script_text: the upgrade offer line of the NPC with the fee of the next upgrade of the bank of the NPC and the upgrade step, asking the actor to confirm.
+---@param first_speaker game_object first speaker of the dialogue
+---@param second_speaker game_object second speaker of the dialogue
+---@return string text translated upgrade offer line
+function get_upgrade_offer_text(first_speaker, second_speaker)
+	return run_script_text("get_upgrade_offer_text", build_upgrade_offer_text, first_speaker, second_speaker)
+end
+
+---Forces every saved bank box online again and logs the saved boxes that no longer exist. Runs under pcall through actor_on_first_update.
+---@return nil
+local function restore_saved_bank_boxes()
+	for trader_id, bank_record in pairs(bank_data.banks) do
+		local box_id = bank_record.box_id
+		if box_id then
+			if alife_object(box_id) then
+				force_box_online(box_id)
+			else
+				log_line("~", "bank box %s of trader %s is missing", tostring(box_id), tostring(trader_id))
+			end
+		end
+	end
+end
+
+---Returns the trader id of the starter bank when the starting community is already saved. Never sets the starting community, so it is safe at load.
+---@return string|nil starter_trader_id specific_character id of the starter bank, nil when no starter is assigned yet
+local function get_assigned_starter_trader_id()
+	if bank_data.starting_community == nil then
+		return nil
+	end
+	return starter_bank_traders[bank_data.starting_community]
+end
+
+---Creates the missing bank boxes of the owned banks and of the assigned starter bank. Runs under pcall through actor_on_first_update.
+---@return nil
+local function create_missing_owned_bank_boxes()
+	local owned_trader_ids = {}
+	for trader_id, bank_record in pairs(bank_data.banks) do
+		if bank_record.is_bought then
+			table.insert(owned_trader_ids, trader_id)
+		end
+	end
+	local starter_trader_id = get_assigned_starter_trader_id()
+	if starter_trader_id then
+		table.insert(owned_trader_ids, starter_trader_id)
+	end
+	for _, trader_id in ipairs(owned_trader_ids) do
+		create_owned_bank_box(trader_id)
+	end
+end
+
+---Engine callback actor_on_first_update. Re-forces the saved bank boxes online, then creates the missing bank boxes of the owned banks.
+---@return nil
+local function actor_on_first_update()
+	local restore_ok, error_text = pcall(restore_saved_bank_boxes)
+	if not restore_ok then
+		log_line("!", "first update failed: %s", tostring(error_text))
+	end
+	local create_ok, create_error_text = pcall(create_missing_owned_bank_boxes)
+	if not create_ok then
+		log_line("!", "creating the missing bank boxes failed: %s", tostring(create_error_text))
+	end
+end
+
+---Engine callback save_state. Writes the bank data into the save.
+---@param m_data table save data of the engine
+---@return nil
+local function save_state(m_data)
+	m_data[SAVE_KEY] = bank_data
+end
+
+---Turns the bank boxes of an earlier test build into bought banks without upgrades, then clears the old field. Logs once. Runs under pcall through load_state.
+---@return nil
+local function migrate_legacy_bank_box_ids()
+	if bank_data.bank_box_ids == nil then
+		return
+	end
+	if type(bank_data.bank_box_ids) == "table" then
+		for trader_id, legacy_box_id in pairs(bank_data.bank_box_ids) do
+			bank_data.banks[trader_id] = { box_id = legacy_box_id, is_bought = true, upgrades_bought = 0 }
+		end
+	end
+	bank_data.bank_box_ids = nil
+	log_line(nil, "migrated the bank boxes of an earlier test build to banks")
+end
+
+---Engine callback load_state. Reads the bank data of the save, or starts from the default when the save has none. Migrates the boxes of earlier test builds.
+---@param m_data table save data of the engine
+---@return nil
+local function load_state(m_data)
+	local saved_data = m_data[SAVE_KEY]
+	if type(saved_data) == "table" then
+		bank_data = saved_data
+	else
+		bank_data = { banks = {} }
+	end
+	if type(bank_data.banks) ~= "table" then
+		bank_data.banks = {}
+	end
+	local migrate_ok, migrate_error = pcall(migrate_legacy_bank_box_ids)
+	if not migrate_ok then
+		log_line("!", "bank data migration failed: %s", tostring(migrate_error))
+	end
+	m_data[SAVE_KEY] = nil
+end
+
+---Wraps UIInventory On_Item_Exchange and UpdateWeight of the active ui_inventory. Called once from on_game_start.
+---@return nil
+local function install_ui_hooks()
+	if not ui_inventory or not ui_inventory.UIInventory then
+		log_line("!", "ui_inventory is missing, bank weight cap and label are not installed")
+		return
+	end
+
+	local original_on_item_exchange = ui_inventory.UIInventory.On_Item_Exchange
+	if original_on_item_exchange then
+		---Wraps On_Item_Exchange: refuses moves that overfill a bank, otherwise calls the original once with the same args.
+		---@param self table the UIInventory window
+		---@param npc_from game_object the object the item leaves
+		---@param npc_to game_object the object the item goes to
+		---@param item_object game_object the item being moved
+		---@return nil
+		function ui_inventory.UIInventory:On_Item_Exchange(npc_from, npc_to, item_object)
+			local check_ok, is_refused, capacity_kg = pcall(check_item_move, npc_from, npc_to, item_object)
+			if not check_ok then
+				log_line("!", "bank move check failed, move allowed: %s", tostring(is_refused))
+			elseif is_refused then
+				local message_ok, message_error = pcall(show_bank_full_message, capacity_kg)
+				if not message_ok then
+					log_line("!", "bank full message failed: %s", tostring(message_error))
+				end
+				return
+			end
+			return original_on_item_exchange(self, npc_from, npc_to, item_object)
+		end
+	else
+		log_line("!", "UIInventory:On_Item_Exchange is missing, bank weight cap is not installed")
+	end
+
+	local original_update_weight = ui_inventory.UIInventory.UpdateWeight
+	if original_update_weight then
+		---Wraps UpdateWeight: calls the original once with the same args, then sets the bank max weight label.
+		---@param self table the UIInventory window
+		---@param ... any arguments of UpdateWeight
+		---@return any ... the return values of the original UpdateWeight
+		function ui_inventory.UIInventory:UpdateWeight(...)
+			return finish_update_weight(self, original_update_weight(self, ...))
+		end
+	else
+		log_line("!", "UIInventory:UpdateWeight is missing, bank max weight label is not installed")
+	end
+end
+
+---Engine entry point. Registers the actor, save and load callbacks once, and installs the inventory hooks once.
+---@return nil
+function on_game_start()
+	if not callbacks_installed then
+		RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
+		RegisterScriptCallback("save_state", save_state)
+		RegisterScriptCallback("load_state", load_state)
+		callbacks_installed = true
+	end
+	if not ui_hooks_installed then
+		local install_ok, install_error = pcall(install_ui_hooks)
+		if not install_ok then
+			log_line("!", "installing the inventory hooks failed: %s", tostring(install_error))
+		end
+		ui_hooks_installed = true
+	end
+end

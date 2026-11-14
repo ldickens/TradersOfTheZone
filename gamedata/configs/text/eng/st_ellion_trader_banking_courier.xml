@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+
+	<string id="st_ellion_courier_offer_news">
+		<text>Word gets around. I've talked with the other traders and we have a proposition for you. Drop by any of our traders and ask about the courier service.</text>
+	</string>
+	<string id="st_ellion_courier_reminder_news">
+		<text>Still waiting on you, stalker. Drop by any of our traders and ask about the courier service.</text>
+	</string>
+	<string id="st_ellion_courier_fallback_sender">
+		<text>Trader</text>
+	</string>
+	<string id="st_ellion_courier_dialog_actor">
+		<text>I heard you have an offer for me?</text>
+	</string>
+	<string id="st_ellion_courier_dialog_npc">
+		<text>I've seen you making your way around the Zone. You're building quite the reputation. I've reached out to some of the other faction traders, and I can ship some of your goods to them. Pick what you want sent, pay the fee, and it'll be waiting in your account at the other end.</text>
+	</string>
+	<string id="st_ellion_courier_dialog_actor_accept">
+		<text>Okay.</text>
+	</string>
+	<string id="st_ellion_courier_shipments_button">
+		<text>Shipments</text>
+	</string>
+	<string id="st_ellion_courier_shipment_weight">
+		<text>Shipment: %s / %s kg</text>
+	</string>
+	<string id="st_ellion_courier_shipment_full">
+		<text>The shipment is full. Its limit is %s kg.</text>
+	</string>
+	<string id="st_ellion_courier_shipment_bank_full">
+		<text>The bank is full. Its capacity is %s kg.</text>
+	</string>
+	<string id="st_ellion_courier_shipment_blocked_item">
+		<text>This item can't be shipped.</text>
+	</string>
+	<string id="st_ellion_courier_send_button">
+		<text>Send</text>
+	</string>
+	<string id="st_ellion_courier_destination_none">
+		<text>No bank to send to</text>
+	</string>
+	<string id="st_ellion_courier_destination_entry">
+		<text>%s, %s (%s h)</text>
+	</string>
+	<string id="st_ellion_courier_fee_eta">
+		<text>Fee: %s RU, %s h</text>
+	</string>
+	<string id="st_ellion_courier_send_in_transit">
+		<text>In transit, arrives in %s h</text>
+	</string>
+	<string id="st_ellion_courier_send_empty">
+		<text>The shipment is empty.</text>
+	</string>
+	<string id="st_ellion_courier_send_no_destination">
+		<text>Choose a bank to send to.</text>
+	</string>
+	<string id="st_ellion_courier_send_cannot_pay">
+		<text>You can't pay the shipping fee.</text>
+	</string>
+	<string id="st_ellion_courier_send_underway">
+		<text>A shipment from this trader is already on its way.</text>
+	</string>
+	<string id="st_ellion_courier_send_pda">
+		<text>Getting that shipment ready for you. It should reach %s in about %s hours.</text>
+	</string>
+	<string id="st_ellion_courier_arrival_pda">
+		<text>Your shipment from %s has arrived. It is in your account.</text>
+	</string>
+	<string id="st_ellion_courier_return_dead_pda">
+		<text>We found %s is no longer with us. I've ordered your shipment returned to me.</text>
+	</string>
+	<string id="st_ellion_courier_return_hostile_pda">
+		<text>My contacts with %s have gone cold. I've ordered your shipment returned to me.</text>
+	</string>
+	<string id="st_ellion_courier_returned_pda">
+		<text>Your shipment is back in your account.</text>
+	</string>
+
+</string_table>

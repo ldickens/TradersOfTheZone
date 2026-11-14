@@ -1,0 +1,336 @@
+----------------------------------------------------------------------------------------------------
+-- Ellion's TraderQuests: clear the route quest.
+-- A missed shipment roll from TraderCustomizer can (chance route_chance) start this quest: one hostile
+-- squad (stalkers or mutants) is placed at a nearby smart terrain on the trader's route. Clearing it
+-- in time forces the next shipment of the same group with a boost. Failing it limits the trader's
+-- stock for a while through a trim modifier. Squad handling is ported from base Anomaly's
+-- tasks_clear_map.script and sim_squad_scripted usage in tasks_assault.script.
+-- Requires Ellion's TraderCustomizer; the quest is disabled with a log line when it is missing.
+----------------------------------------------------------------------------------------------------
+
+local log_warning = trader_quests.log_warning
+local log_error = trader_quests.log_error
+local log_info = trader_quests.log_info
+local format_translated = trader_quests.format_translated
+local quest_state = trader_quests.quest_state
+
+local SECONDS_PER_HOUR = 3600
+local ROUTE_TASK_ID = "trader_quests_route_clear"
+local MUTANT_SQUAD_SECTIONS = {
+	"simulation_dog",
+	"simulation_boar",
+	"simulation_pseudodog",
+	"zombied_sim_squad_novice",
+}
+local FALLBACK_TRADER_ICON = "ui_iconsTotal_grouping"
+local TEXT_FALLBACK_TRADER_NAME = "st_trader_quests_trader_fallback"
+local TEXT_START_MESSAGE = "st_trader_quests_route_start_msg"
+local TEXT_DONE_MESSAGE = "st_trader_quests_route_done_msg"
+local TEXT_FAIL_MESSAGE = "st_trader_quests_route_fail_msg"
+local TEXT_REMINDER_MESSAGE = "st_trader_quests_route_reminder_msg"
+
+---Clear-the-route record, kept in quest_state.route_record. Plain values and ids only.
+---@class TraderQuestsRouteRecord
+---@field trader_id integer game object id of the trader
+---@field trader_display_name string name of the trader for messages
+---@field trader_icon string icon of the trader for messages
+---@field group_key string shipment group to force when the route is cleared
+---@field squad_id integer server id of the hostile squad
+---@field squad_section string squad section of the hostile squad, checked before the squad is used again
+---@field smart_name string name of the smart terrain the squad was placed at
+---@field is_mutant_squad boolean true when the squad is a mutant squad
+---@field started_at TraderQuestsGameTime game time when the quest started
+---@field time_limit_hours number hours allowed to clear the route
+---@field last_reminder_day integer game day key (year * 10000 + month * 100 + day) of the last morning reminder
+
+---Missed shipment roll context of TraderCustomizer on_shipment_roll_missed_listeners, as read by this quest.
+---@class TraderQuestsMissedShipmentRoll
+---@field trader_id integer trader game object id
+---@field source string where the shipment roll came from
+---@field group_key string shipment group that was rolled
+
+---Ends the route quest: unpins the squad, releases mutants from forced online and removes the squad when the actor is out of sight. A cleared route forces the next shipment of the group. A failed one limits the trader's stock.
+---@param record TraderQuestsRouteRecord route record that ends
+---@param cleared boolean true when every squad member is dead in time
+---@return nil
+local function finish_route(record, cleared)
+	quest_state.route_record = nil
+	trader_quests.unpin_squad_from_quest(record.squad_id, record.squad_section)
+	local squad_server = trader_quests.find_quest_squad(record.squad_id, record.squad_section)
+	if squad_server then
+		squad_server.force_online = nil
+	end
+	trader_quests.remove_squad_if_out_of_sight(record.squad_id, record.squad_section)
+	if cleared then
+		local boost_percent = tonumber(trader_quests.get_setting("route_boost_percent")) or 300
+		local forced_ok, forced_result = pcall(trader_customizer_events.force_next_shipment, record.trader_id, record.group_key, boost_percent, false)
+		if not forced_ok or forced_result ~= true then
+			log_warning("[%s] next shipment could not be forced: %s", tostring(record.group_key), tostring(forced_result))
+		end
+		trader_quests.send_quest_message(record.trader_display_name, format_translated(TEXT_DONE_MESSAGE), record.trader_icon)
+		log_info("route of trader %s cleared, next %s shipment boosted", tostring(record.trader_id), tostring(record.group_key))
+	else
+		local limited_hours = tonumber(trader_quests.get_setting("limited_stock_hours")) or 72
+		trader_quests.set_limited_stock(record.trader_id, limited_hours)
+		trader_quests.send_quest_message(record.trader_display_name, format_translated(TEXT_FAIL_MESSAGE), record.trader_icon)
+		log_info("route of trader %s not cleared, stock limited for %s hours", tostring(record.trader_id), tostring(limited_hours))
+	end
+end
+
+---Runs one poll of the route quest: a PDA abandon or the time limit fails it, no squad or no members left clears it. Without a record, a task that already has a last check result keeps that result; otherwise it fails.
+---@param task_object any task object of the route quest; last_check_task is read when no record exists
+---@param task_id string task id of the route quest
+---@return string|nil status "complete", "fail" or nil while the quest runs
+local function run_route_status(task_object, task_id)
+	local record = quest_state.route_record
+	if record == nil then
+		if task_object.last_check_task then
+			return task_object.last_check_task
+		end
+		log_warning("[%s] status poll without a route record, failing the task", task_id)
+		return "fail"
+	end
+	if db.actor:get_task(task_id, true) == nil then
+		finish_route(record, false)
+		return "fail"
+	end
+	local squad_server = trader_quests.find_quest_squad(record.squad_id, record.squad_section)
+	if squad_server == nil or squad_server:npc_count() == 0 then
+		finish_route(record, true)
+		return "complete"
+	end
+	if trader_quests.seconds_since(record.started_at) >= record.time_limit_hours * SECONDS_PER_HOUR then
+		finish_route(record, false)
+		return "fail"
+	end
+	return nil
+end
+
+---Status functor of trader_quests_route_clear. An error is logged and the task keeps running.
+---@param task_object any task object of the route quest
+---@param task_id string task id of the route quest
+---@return string|nil status "complete", "fail" or nil while the quest runs
+task_status_functor.trader_quests_route_status = function(task_object, task_id)
+	if not (db.actor and task_object) then
+		return nil
+	end
+	local status_ok, status_or_error = pcall(run_route_status, task_object, task_id)
+	if status_ok then
+		return status_or_error
+	end
+	log_error("[%s] route status failed: %s", tostring(task_id), tostring(status_or_error))
+	return nil
+end
+
+---Target functor of trader_quests_route_clear: the hostile squad while the quest runs.
+---@param task_id string task id of the route quest
+---@param field string functor field of the engine, unused
+---@param functor_parameters any functor parameters of the engine, unused
+---@param task_object any task object of the route quest, unused
+---@return integer|nil target_id squad id of the hostile squad, nil when there is no active route
+task_functor.trader_quests_route_target = function(task_id, field, functor_parameters, task_object)
+	local record = quest_state.route_record
+	if record == nil then
+		return nil
+	end
+	return record.squad_id
+end
+
+---Gives the route task from the trader and checks that the task manager holds it.
+---@param trader_id integer game object id of the trader, the task giver
+---@return boolean given true when the task is in the task manager
+local function give_route_task(trader_id)
+	local task_manager_object = task_manager.get_task_manager()
+	task_manager_object:give_task(ROUTE_TASK_ID, trader_id)
+	return task_manager_object.task_info[ROUTE_TASK_ID] ~= nil
+end
+
+---Starts a route quest for a missed shipment roll: one hostile squad at a smart terrain, pinned to the quest, then the task and the trader message. Returns true when the quest started, for the log only.
+---@param trader_id integer game object id of the trader
+---@param group_key string shipment group that the roll would have used
+---@return boolean started true when the route quest started
+local function start_route_quest(trader_id, group_key)
+	if group_key == nil then
+		log_warning("shipment roll has no group key, no route quest")
+		return false
+	end
+	local smart_object = trader_quests.choose_quest_smart(trader_id)
+	if smart_object == nil then
+		log_warning("[%s] no smart terrain qualifies, no route quest", tostring(trader_id))
+		return false
+	end
+	local mutant_percent = tonumber(trader_quests.get_setting("route_mutant_percent")) or 50
+	local use_mutants = math.random() * 100 < mutant_percent
+	local candidate_sections = trader_quests.HOSTILE_STALKER_SECTIONS
+	if use_mutants then
+		candidate_sections = MUTANT_SQUAD_SECTIONS
+	end
+	local valid_sections = trader_quests.filter_existing_sections(candidate_sections)
+	if #valid_sections == 0 then
+		log_warning("no squad section exists for the route quest, no route quest")
+		return false
+	end
+	local squad_section = valid_sections[math.random(#valid_sections)]
+	local create_ok, squad_server = pcall(SIMBOARD.create_squad, SIMBOARD, smart_object, squad_section)
+	if not create_ok or not squad_server then
+		log_warning("[%s] route squad %s could not be created: %s", tostring(trader_id), squad_section, tostring(squad_server))
+		return false
+	end
+	if use_mutants then
+		squad_server.force_online = true
+	else
+		squad_server:set_squad_relation("enemy")
+	end
+	trader_quests.pin_squad_to_quest(squad_server, smart_object:name())
+	local trader_name, trader_icon = trader_quests.read_character_display(alife_object(trader_id), format_translated(TEXT_FALLBACK_TRADER_NAME), FALLBACK_TRADER_ICON)
+	local record = {
+		trader_id = trader_id,
+		trader_display_name = trader_name,
+		trader_icon = trader_icon,
+		group_key = group_key,
+		squad_id = squad_server.id,
+		squad_section = squad_section,
+		smart_name = smart_object:name(),
+		is_mutant_squad = use_mutants,
+		started_at = trader_quests.now_as_table(),
+		time_limit_hours = tonumber(trader_quests.get_setting("route_time_limit_hours")) or 48,
+		last_reminder_day = trader_quests.get_game_day_key(),
+	}
+	quest_state.route_record = record
+	local give_call_ok, given = pcall(give_route_task, trader_id)
+	if not give_call_ok or not given then
+		log_warning("[%s] route task could not be given: %s", tostring(trader_id), tostring(given))
+		quest_state.route_record = nil
+		trader_quests.unpin_squad_from_quest(squad_server.id, squad_section)
+		squad_server.force_online = nil
+		SIMBOARD:remove_squad(squad_server)
+		return false
+	end
+	trader_quests.start_cooldown()
+	trader_quests.send_quest_message(trader_name, format_translated(TEXT_START_MESSAGE), trader_icon)
+	log_info("[%s] route quest started at %s with squad %s, group %s", tostring(trader_id), record.smart_name, squad_section, group_key)
+	return true
+end
+
+---Body of the missed shipment roll listener. May start a route quest for the missed roll.
+---@param roll_context TraderQuestsMissedShipmentRoll missed roll of TraderCustomizer
+---@return nil
+local function handle_shipment_roll_missed(roll_context)
+	if not trader_quests.get_setting("enable") or not trader_quests.get_setting("enable_route") then
+		return
+	end
+	if roll_context == nil or roll_context.trader_id == nil then
+		return
+	end
+	check_orphaned_record()
+	if quest_state.route_record ~= nil then
+		return
+	end
+	if trader_quests.is_cooldown_active() then
+		return
+	end
+	if math.random() * 100 >= (tonumber(trader_quests.get_setting("route_chance")) or 0) then
+		return
+	end
+	if not trader_quests.is_task_free(ROUTE_TASK_ID) then
+		return
+	end
+	start_route_quest(roll_context.trader_id, roll_context.group_key)
+end
+
+---Listener of TraderCustomizer on_shipment_roll_missed_listeners. Errors are logged and never reach TraderCustomizer.
+---@param roll_context TraderQuestsMissedShipmentRoll missed roll of TraderCustomizer
+---@return nil
+local function on_shipment_roll_missed(roll_context)
+	local listener_ok, listener_error = pcall(handle_shipment_roll_missed, roll_context)
+	if not listener_ok then
+		log_error("route quest trigger failed: %s", tostring(listener_error))
+	end
+end
+
+---Builds the trim modifier of a trader with limited stock: a global multiplier of limited_stock_percent while the limit runs, nil (no change) otherwise.
+---@param trim_context table trim context of TraderCustomizer, trader_id is read
+---@return table|nil modifier table with a global multiplier, or nil for no change
+local function build_limited_stock_modifier(trim_context)
+	if not trader_quests.get_setting("enable") then
+		return nil
+	end
+	if trim_context == nil or trim_context.trader_id == nil then
+		return nil
+	end
+	if not trader_quests.is_limited_stock_active(trim_context.trader_id) then
+		return nil
+	end
+	local stock_percent = tonumber(trader_quests.get_setting("limited_stock_percent")) or 50
+	return { global = stock_percent / 100 }
+end
+
+---Entry of TraderCustomizer before_trim_modifiers. Errors are logged and count as no change.
+---@param trim_context table trim context of TraderCustomizer
+---@return table|nil modifier table with a global multiplier, or nil for no change
+local function limited_stock_trim_modifier(trim_context)
+	local modifier_ok, modifier_or_error = pcall(build_limited_stock_modifier, trim_context)
+	if modifier_ok then
+		return modifier_or_error
+	end
+	log_error("limited stock modifier failed: %s", tostring(modifier_or_error))
+	return nil
+end
+
+---Ends the route when its record exists but its PDA task is gone: the route counts as not cleared. Called after a load, from the missed shipment roll listener and from the periodic orphan sweep.
+---@return nil
+function check_orphaned_record()
+	local record = quest_state.route_record
+	if record ~= nil and task_manager.get_task_manager().task_info[ROUTE_TASK_ID] == nil then
+		log_warning("[%s] route task is gone, the route counts as not cleared", tostring(record.trader_id))
+		finish_route(record, false)
+	end
+end
+
+---Checks the saved route after a load: a record whose task is gone counts as not cleared.
+---@return nil
+function validate_after_load()
+	if not trader_quests.get_setting("enable") then
+		return
+	end
+	check_orphaned_record()
+end
+
+---Sends the morning reminder of the route quest once per game day, while the route is still blocked. The day is recorded first, so a skipped day does not stack. Nothing is sent while the trader is gone.
+---@return nil
+function send_morning_reminder()
+	local record = quest_state.route_record
+	if record == nil or not trader_quests.is_morning_reminder_due(record) then
+		return
+	end
+	record.last_reminder_day = trader_quests.get_game_day_key()
+	if not trader_quests.is_character_alive(record.trader_id) then
+		return
+	end
+	local reminder_text = format_translated(TEXT_REMINDER_MESSAGE)
+	trader_quests.send_quest_message(record.trader_display_name, reminder_text, record.trader_icon)
+end
+
+---Installs the limited stock trim modifier and the missed shipment roll listener. Returns false with a log line when TraderCustomizer or the route task is missing.
+---@return boolean installed true when both hooks are registered
+function install_route_hooks()
+	local customizer_module = rawget(_G, "trader_customizer")
+	local events_module = rawget(_G, "trader_customizer_events")
+	if type(customizer_module) ~= "table" or type(customizer_module.before_trim_modifiers) ~= "table" then
+		log_warning("TraderCustomizer not found, route quest disabled")
+		return false
+	end
+	if type(events_module) ~= "table" or type(events_module.on_shipment_roll_missed_listeners) ~= "table" or type(events_module.force_next_shipment) ~= "function" then
+		log_warning("TraderCustomizer shipment events missing, route quest disabled")
+		return false
+	end
+	if task_manager.task_ini:section_exist(ROUTE_TASK_ID) ~= true then
+		log_warning("task section %s is missing, route quest disabled", ROUTE_TASK_ID)
+		return false
+	end
+	local modifiers = customizer_module.before_trim_modifiers
+	modifiers[#modifiers + 1] = limited_stock_trim_modifier
+	local missed_roll_listeners = events_module.on_shipment_roll_missed_listeners
+	missed_roll_listeners[#missed_roll_listeners + 1] = on_shipment_roll_missed
+	return true
+end

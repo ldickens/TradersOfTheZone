@@ -1,0 +1,845 @@
+-- ======================================================================
+-- Ellion's Trader Banking: stash depletion. A stash is at risk once something is put in it, or, for a
+-- stash the player made from a backpack, once it is first opened. Each opening rolls once for every elapsed
+-- 6-hour period of in-game time. A successful roll is a theft of up to the theft weight cap (default 50 kg), most valuable items first.
+-- An item heavier than the cap can still be stolen alone, with a weight-scaled chance.
+-- Banks and hidden boxes are never robbed. The Hideout Furniture workshop storage is kept safe by default (workshop_safe), and placed Hideout Furniture stashes are at risk unless placeable_safe is on.
+-- Settings come from ellion_trader_banking_mcm, with its op table defaults, so the mod works without MCM.
+-- The clock helpers and the catch-up cap are ported from Ellion's TraderCustomizer depletion (not called).
+-- Installed by on_game_start. Strings are in configs/text/eng/st_ellion_trader_banking.xml.
+-- ======================================================================
+
+--- Sections that are never robbed. Keys are section names, values are true. ellion_bank_box and hidden_box are always
+--- protected. The workshop_stash section is protected by the workshop_safe option, and the sections with the
+--- placeable_ prefix by the placeable_safe option, instead.
+--- Monkey-patch example: add an entry in on_game_start, before the player opens the stash.
+--- ellion_trader_banking_depletion.protected_stash_sections["my_safe_box_section"] = true
+protected_stash_sections = {
+	ellion_bank_box = true,
+	hidden_box = true,
+}
+
+local SECONDS_PER_PERIOD = 21600
+local MAX_CATCHUP_PERIODS = 48
+local BANK_BOX_SECTION = "ellion_bank_box"
+local HIDDEN_BOX_SECTION = "hidden_box"
+local WORKSHOP_STASH_SECTION = "workshop_stash"
+local PLACEABLE_SECTION_PREFIX = "placeable_"
+local BACKPACK_STASH_SECTION = "inv_backpack"
+local BIND_CONTAINER_MARKER = "bind_container"
+local KEEP_LIST_INI_PATH = "items\\settings\\backpack_stash.ltx"
+local KEEP_LIST_SECTION = "actor_backpack_keep_items"
+local SAVE_KEY = "ellion_trader_banking_depletion"
+local REFRESH_TIME_EVENT_GROUP = "ellion_trader_banking_depletion"
+local ROBBED_MESSAGE_STRING_ID = "st_ellion_trader_banking_stash_robbed"
+local ROBBED_MESSAGE_SECONDS = 5
+
+---Plain copy of a game CTime, safe to save. Fields are Y, M, D, h, m, s and ms.
+---@class EllionTraderBankingClock
+---@field Y integer year
+---@field M integer month
+---@field D integer day
+---@field h integer hour
+---@field m integer minute
+---@field s integer second
+---@field ms integer millisecond
+
+---Settings read from the MCM options, with the op table defaults.
+---@class EllionTraderBankingDepletionSettings
+---@field depletion_enabled boolean true when stashes can be robbed
+---@field stash_chance_percent number chance per 6-hour period for a normal stash, 0 to 100
+---@field backpack_chance_percent number chance per 6-hour period for a backpack stash, 0 to 100
+---@field theft_budget_kg number weight cap of one theft in kg
+---@field heavy_item_chance_percent number chance that an item heavier than the cap is stolen alone, at most, 0 to 100
+---@field heavy_item_min_chance_percent number lowest chance for a heavy item theft, 0 to 100
+---@field workshop_safe boolean true keeps the Hideout Furniture workshop storage safe
+---@field placeable_safe boolean true keeps the placed Hideout Furniture stashes (sections with the placeable_ prefix) safe
+---@field debug_logging boolean true prints a trace line for every roll
+
+---A stash being tracked for depletion. Holds plain values only, never game objects.
+---@class EllionTraderBankingTrackedStash
+---@field section string section of the stash when it was tracked
+---@field last_processed EllionTraderBankingClock clock of the last processed time
+---@field carry_seconds number seconds past the last whole period, kept for the next roll
+---@field stealable_items table<integer, string>|nil item id -> item section of the items that may be stolen even when their section is protected. Nil when the box has none.
+
+---An item that a theft may take. Holds ids and numbers only.
+---@class EllionTraderBankingTheftCandidate
+---@field id integer id of the item
+---@field section string section name of the item, used in the log
+---@field cost number raw item cost
+---@field weight number weight of the item in kg
+
+-- Tracked stashes, box id -> EllionTraderBankingTrackedStash. Saved with the game.
+---@type table<integer, EllionTraderBankingTrackedStash>
+local tracked_stashes = {}
+-- Current settings. Replaced (never edited) on every MCM change, so read it at use time.
+---@type EllionTraderBankingDepletionSettings
+local settings = {}
+-- Item sections of the backpack stash keep list, section name -> true. Read once in on_game_start.
+local keep_item_sections = {}
+-- Set once the keep list has been read, so repeated on_game_start calls do not read it again.
+local keep_item_sections_read = false
+-- Protection of item sections, section name -> boolean (negative results are cached too).
+local protected_item_cache = {}
+-- Set once the engine callbacks are registered, so repeated on_game_start calls do not register them again.
+local callbacks_installed = false
+
+---Prints one log line with the mod prefix. The message is built here with string.format inside pcall, then printf gets it with no extra args.
+---@param level_symbol string|nil "~" for warnings and fallbacks, "!" for errors, nil for plain info
+---@param format_text string format string of the message, with %s placeholders only
+---@param ... any values for the placeholders of format_text
+---@return nil
+local function log_line(level_symbol, format_text, ...)
+	local format_ok, message_text = pcall(string.format, format_text, ...)
+	if not format_ok then
+		message_text = tostring(format_text)
+	end
+	local line_prefix = "[TraderBanking] "
+	if level_symbol then
+		line_prefix = level_symbol .. " " .. line_prefix
+	end
+	printf(line_prefix .. message_text)
+end
+
+---Prints a trace line only when the debug_logging option is on.
+---@param format_text string format string of the message, with %s placeholders only
+---@param ... any values for the placeholders of format_text
+---@return nil
+local function debug_log_line(format_text, ...)
+	if settings.debug_logging == true then
+		log_line(nil, format_text, ...)
+	end
+end
+
+---Runs a callback body under pcall. A failure logs an error and never reaches the game.
+---@param callback_name string name of the callback, used in the log line
+---@param callback_body fun(...: any): nil the body to run
+---@param ... any arguments of the body
+---@return nil
+local function run_guarded(callback_name, callback_body, ...)
+	local body_ok, body_error = pcall(callback_body, ...)
+	if not body_ok then
+		log_line("!", "%s failed: %s", callback_name, tostring(body_error))
+	end
+end
+
+-- ----------------------------------------------------------------------
+-- Settings (MCM defaults first, then the current MCM values when MCM is present)
+-- ----------------------------------------------------------------------
+
+---Recursively copies every option default found in an MCM group list into defaults_table.
+---@param option_groups table[] MCM "gr" list (nested groups are walked too)
+---@param defaults_table table<string, any> table that receives option id -> default
+---@return nil
+local function collect_option_defaults(option_groups, defaults_table)
+	for _, option in ipairs(option_groups) do
+		if option.gr then
+			collect_option_defaults(option.gr, defaults_table)
+		end
+		if option.def ~= nil then
+			defaults_table[option.id] = option.def
+		end
+	end
+end
+
+---Reads the default value of every option from the MCM op table of ellion_trader_banking_mcm.
+---@return table<string, any> default_values option id -> default, empty when the MCM script is missing
+local function read_option_defaults()
+	local default_values = {}
+	local mcm_module = ellion_trader_banking_mcm
+	if mcm_module and mcm_module.op and mcm_module.op.gr then
+		for _, page in ipairs(mcm_module.op.gr) do
+			if page.gr then
+				collect_option_defaults(page.gr, default_values)
+			end
+		end
+	end
+	return default_values
+end
+
+---Builds the settings: MCM defaults, overridden by the current MCM values when MCM is present.
+---@return EllionTraderBankingDepletionSettings loaded_settings current settings
+local function load_settings()
+	local loaded_settings = read_option_defaults()
+	if ui_mcm then
+		for setting_key in pairs(loaded_settings) do
+			local read_succeeded, option_value = pcall(ui_mcm.get, "traders_of_the_zone/ellion_trader_banking/depletion/" .. setting_key)
+			if read_succeeded and option_value ~= nil then
+				loaded_settings[setting_key] = option_value
+			end
+		end
+	end
+	return loaded_settings
+end
+
+---Reloads the settings from the MCM values, or from the defaults when MCM is absent.
+---@return nil
+local function reload_settings()
+	settings = load_settings()
+end
+
+-- ----------------------------------------------------------------------
+-- Clock helpers. Ported from Ellion's TraderCustomizer (trader_customizer_utils.script, c2t and t2c).
+-- ----------------------------------------------------------------------
+
+---Converts a game CTime to a plain clock table that is safe to save.
+---@param game_time userdata|nil CTime
+---@return EllionTraderBankingClock|nil clock_table plain copy, nil when game_time is nil
+local function game_time_to_clock_table(game_time)
+	if not game_time then
+		return nil
+	end
+	local year, month, day, hour, minute, second, millisecond = game_time:get()
+	return { Y = year, M = month, D = day, h = hour, m = minute, s = second, ms = millisecond }
+end
+
+---Converts a plain clock table back to a game CTime.
+---@param clock_table EllionTraderBankingClock|nil plain clock table
+---@return userdata|nil game_time CTime, nil when clock_table is nil
+local function clock_table_to_game_time(clock_table)
+	if not clock_table then
+		return nil
+	end
+	local game_time = game.CTime()
+	game_time:set(clock_table.Y, clock_table.M, clock_table.D, clock_table.h, clock_table.m, clock_table.s, clock_table.ms)
+	return game_time
+end
+
+-- ----------------------------------------------------------------------
+-- Protected items
+-- ----------------------------------------------------------------------
+
+---Reads the keep list of the backpack stash settings into keep_item_sections. Runs under pcall from on_game_start.
+---@return nil
+local function read_keep_item_sections()
+	local keep_ini = ini_file(KEEP_LIST_INI_PATH)
+	keep_item_sections = utils_data.collect_section(keep_ini, KEEP_LIST_SECTION, true) or {}
+end
+
+---Decides from the item section alone whether a theft must leave the item alone: quest items, items that can't be traded,
+---the backpack keep list, and container items that bind a container.
+---@param item_section string section name of the item
+---@return boolean is_protected true when the item is never stolen
+local function evaluate_protected_item_section(item_section)
+	if keep_item_sections[item_section] ~= nil then
+		return true
+	end
+	if SYS_GetParam(1, item_section, "quest_item") == true or IsItem("quest", item_section) then
+		return true
+	end
+	if SYS_GetParam(1, item_section, "can_trade") == false then
+		return true
+	end
+	local script_binding_text = SYS_GetParam(0, item_section, "script_binding", "")
+	local use_functor_text = SYS_GetParam(0, item_section, "use1_functor", "")
+	if string.find(script_binding_text, BIND_CONTAINER_MARKER, 1, true) or string.find(use_functor_text, BIND_CONTAINER_MARKER, 1, true) then
+		return true
+	end
+	return false
+end
+
+---Returns whether an item section is protected, cached per section including the negative results.
+---@param item_section string section name of the item
+---@return boolean is_protected true when the item is never stolen
+local function is_protected_item_section(item_section)
+	local cached_value = protected_item_cache[item_section]
+	if cached_value == nil then
+		cached_value = evaluate_protected_item_section(item_section)
+		protected_item_cache[item_section] = cached_value
+	end
+	return cached_value
+end
+
+-- ----------------------------------------------------------------------
+-- Protected stashes and stash kind
+-- ----------------------------------------------------------------------
+
+---Returns true when the player made the stash: player_created_stashes holds its box id.
+---@param box_id integer id of the box server object
+---@return boolean is_player_created true when the stash was made by the player
+local function is_player_created_stash(box_id)
+	local storage_state = alife_storage_manager.get_state()
+	local player_created_stashes = storage_state.player_created_stashes
+	return type(player_created_stashes) == "table" and player_created_stashes[box_id] ~= nil
+end
+
+---Returns true when the box id is the storage of a Hideout Furniture workshop. The registry is the save's workshop_stashes table: keys are furniture ids, values are the stash box ids.
+---@param box_id integer id of the box server object
+---@return boolean is_workshop_stash true when a workshop piece uses this box
+local function is_workshop_stash_id(box_id)
+	local storage_state = alife_storage_manager.get_state()
+	local workshop_stashes = storage_state.workshop_stashes
+	if type(workshop_stashes) ~= "table" then
+		return false
+	end
+	for _, workshop_stash_id in pairs(workshop_stashes) do
+		if workshop_stash_id == box_id then
+			return true
+		end
+	end
+	return false
+end
+
+---Checks whether a box must never be robbed. Checked first in every path: the tracking, the open roll and track_stash.
+---@param box_id integer id of the box server object
+---@param section_name string section name of the box
+---@return boolean is_protected true when the box is a bank, a hidden box, a protected section, a safe workshop storage or a safe placed Hideout Furniture stash
+local function is_protected_stash(box_id, section_name)
+	if section_name == BANK_BOX_SECTION or section_name == HIDDEN_BOX_SECTION then
+		return true
+	end
+	if protected_stash_sections[section_name] then
+		return true
+	end
+	if ellion_trader_banking.is_bank_box_id(box_id) then
+		return true
+	end
+	if settings.workshop_safe == true and (section_name == WORKSHOP_STASH_SECTION or is_workshop_stash_id(box_id)) then
+		return true
+	end
+	if settings.placeable_safe == true and string.sub(section_name, 1, string.len(PLACEABLE_SECTION_PREFIX)) == PLACEABLE_SECTION_PREFIX then
+		return true
+	end
+	return false
+end
+
+---Returns the stash kind: backpack for an inventory box the player made from a backpack, normal for every other stash.
+---@param box_id integer id of the box server object
+---@param section_name string section name of the box
+---@return string stash_kind "backpack" or "normal"
+local function get_stash_kind(box_id, section_name)
+	if section_name == BACKPACK_STASH_SECTION and is_player_created_stash(box_id) then
+		return "backpack"
+	end
+	return "normal"
+end
+
+-- ----------------------------------------------------------------------
+-- Tracking
+-- ----------------------------------------------------------------------
+
+---Starts the clock of a stash at the current game time. Replaces any earlier record of the box.
+---@param box_id integer id of the box server object
+---@param section_name string section name of the box
+---@return nil
+local function start_tracking(box_id, section_name)
+	tracked_stashes[box_id] = {
+		section = section_name,
+		last_processed = game_time_to_clock_table(game.get_game_time()),
+		carry_seconds = 0,
+	}
+	debug_log_line("stash %s tracked, section %s", tostring(box_id), tostring(section_name))
+end
+
+---Records one item of a tracked box as stealable, by its id and section. A missing item is logged and nothing is recorded.
+---@param box_id integer id of the tracked box, its record must exist
+---@param stealable_item_id integer id of the item that may be stolen
+---@return nil
+local function remember_stealable_item(box_id, stealable_item_id)
+	local stealable_item_object = alife_object(stealable_item_id)
+	if not stealable_item_object then
+		log_line("~", "stealable item %s of stash %s does not exist, not recorded", tostring(stealable_item_id), tostring(box_id))
+		return
+	end
+	local stash_record = tracked_stashes[box_id]
+	stash_record.stealable_items = stash_record.stealable_items or {}
+	stash_record.stealable_items[stealable_item_id] = stealable_item_object:section_name()
+end
+
+---Tracks a box for depletion by id, so its clock starts now. Public for other mods (Courier Payments).
+---Does nothing when the box is tracked already. Refuses a missing object, an object that is not a box and a protected box.
+---API: ellion_trader_banking_depletion.track_stash(box_id, stealable_item_id). box_id is the game object id.
+---stealable_item_id is optional: the id of one item in the box that may be stolen even though its section is protected, for example a delivery package. Only that id and section are stealable, the other protected items stay protected.
+---Call it from your own script, after on_game_start.
+---@param box_id integer id of the box server object
+---@param stealable_item_id integer|nil optional id of one item of the box that may be stolen even when its section is protected
+---@return boolean tracked true when the box is tracked after the call
+function track_stash(box_id, stealable_item_id)
+	if box_id == nil then
+		return false
+	end
+	if tracked_stashes[box_id] then
+		if stealable_item_id ~= nil then
+			remember_stealable_item(box_id, stealable_item_id)
+		end
+		return true
+	end
+	local stash_server_object = alife_object(box_id)
+	if not stash_server_object then
+		return false
+	end
+	if not IsInvbox(nil, stash_server_object:clsid()) then
+		return false
+	end
+	local section_name = stash_server_object:section_name()
+	if is_protected_stash(box_id, section_name) then
+		return false
+	end
+	start_tracking(box_id, section_name)
+	if stealable_item_id ~= nil then
+		remember_stealable_item(box_id, stealable_item_id)
+	end
+	return true
+end
+
+---Body of the actor_on_item_put_in_box callback: starts depletion for the box that received the item. Runs under run_guarded.
+---@param box_object game_object the box the item went into
+---@return nil
+local function track_put_in_box(box_object)
+	track_stash(box_object:id())
+end
+
+---Body of the actor_on_stash_create callback: starts depletion for the stash the player just made. Runs under run_guarded.
+---@param stash_create_data table callback data, stash_id is the box id
+---@return nil
+local function track_created_stash(stash_create_data)
+	track_stash(stash_create_data.stash_id)
+end
+
+-- ----------------------------------------------------------------------
+-- Clock and rolls
+-- ----------------------------------------------------------------------
+
+---Moves the clock of a tracked stash to now and returns the whole periods due. Elapsed time is measured from last_processed plus the carry, so a partial period is kept for later. Over the cap, the clock is set to now and the cap is returned.
+---@param stash_record EllionTraderBankingTrackedStash the tracked record, updated in place
+---@param now_game_time userdata CTime of the current game time
+---@return integer due_periods number of 6-hour periods to roll, 0 to MAX_CATCHUP_PERIODS
+local function advance_clock(stash_record, now_game_time)
+	local now_clock_table = game_time_to_clock_table(now_game_time)
+	local raw_diff_seconds = now_game_time:diffSec(clock_table_to_game_time(stash_record.last_processed))
+	if raw_diff_seconds < 0 then
+		-- the clock is ahead of game time, for example after a save from another run: restart it without a roll
+		stash_record.last_processed = now_clock_table
+		stash_record.carry_seconds = 0
+		return 0
+	end
+	local elapsed_seconds = raw_diff_seconds + (stash_record.carry_seconds or 0)
+	local whole_periods = math.floor(elapsed_seconds / SECONDS_PER_PERIOD)
+	if whole_periods <= 0 then
+		-- less than one period so far: keep the clock, so elapsed time keeps accumulating
+		return 0
+	end
+	stash_record.last_processed = now_clock_table
+	if whole_periods > MAX_CATCHUP_PERIODS then
+		stash_record.carry_seconds = 0
+		debug_log_line("%s periods due, capped at %s", tostring(whole_periods), tostring(MAX_CATCHUP_PERIODS))
+		return MAX_CATCHUP_PERIODS
+	end
+	stash_record.carry_seconds = elapsed_seconds - whole_periods * SECONDS_PER_PERIOD
+	return whole_periods
+end
+
+---Converts a percent setting to a chance from 0 to 1. A value that is not a number counts as 0.
+---@param percent_value any the MCM value in percent
+---@return number chance value from 0 to 1
+local function percent_to_chance(percent_value)
+	local number_value = tonumber(percent_value) or 0
+	number_value = math.max(0, math.min(100, number_value))
+	return number_value / 100
+end
+
+---Rolls once per due period and counts the successes. Each success is one theft.
+---@param stash_kind string "backpack" or "normal"
+---@param due_periods integer number of periods to roll
+---@return integer success_count number of successful rolls
+local function count_successful_rolls(stash_kind, due_periods)
+	local percent_value = settings.stash_chance_percent
+	if stash_kind == "backpack" then
+		percent_value = settings.backpack_chance_percent
+	end
+	local chance = percent_to_chance(percent_value)
+	local success_count = 0
+	for _ = 1, due_periods do
+		if math.random() < chance then
+			success_count = success_count + 1
+		end
+	end
+	return success_count
+end
+
+-- ----------------------------------------------------------------------
+-- Thefts
+-- ----------------------------------------------------------------------
+
+---Lists the stored items of a box that may be stolen, with their raw cost and weight. One iterate_inventory_box pass; nothing is released here.
+---An item is stealable when its section is not protected, or when the tracked record lists its id with the same section.
+---@param box_object game_object the stash
+---@return EllionTraderBankingTheftCandidate[] candidates the items that may be stolen, not sorted
+local function collect_theft_candidates(box_object)
+	local candidates = {}
+	local stash_record = tracked_stashes[box_object:id()]
+	local stealable_items = stash_record and stash_record.stealable_items or nil
+	---Adds one stored item to the candidates unless its section is protected and it is not a stealable item of the box.
+	---@param box_owner game_object the box, passed by iterate_inventory_box
+	---@param stored_item game_object an item stored in the box
+	---@return nil
+	local function add_candidate(box_owner, stored_item)
+		local item_section = stored_item:section()
+		local item_id = stored_item:id()
+		local is_stealable_item = stealable_items ~= nil and stealable_items[item_id] == item_section
+		if is_stealable_item or not is_protected_item_section(item_section) then
+			candidates[#candidates + 1] = {
+				id = stored_item:id(),
+				section = item_section,
+				cost = stored_item:cost(),
+				weight = stored_item:weight(),
+			}
+		end
+	end
+	box_object:iterate_inventory_box(add_candidate)
+	return candidates
+end
+
+---Comparator for table.sort: true when the first candidate is worth more than the second.
+---@param first_candidate EllionTraderBankingTheftCandidate first candidate
+---@param second_candidate EllionTraderBankingTheftCandidate second candidate
+---@return boolean first_is_more_valuable true when the first candidate costs more
+local function is_more_valuable(first_candidate, second_candidate)
+	return first_candidate.cost > second_candidate.cost
+end
+
+---Returns the chance that an item heavier than the theft cap is stolen alone: the heavy chance times the cap over the item weight, kept between the minimum chance and the heavy chance.
+---@param item_weight_kg number weight of the heavy item in kg
+---@param budget_kg number weight cap of one theft in kg
+---@return number chance_value chance from 0 to 1
+local function heavy_item_chance(item_weight_kg, budget_kg)
+	local heavy_chance = percent_to_chance(settings.heavy_item_chance_percent)
+	local floor_chance = percent_to_chance(settings.heavy_item_min_chance_percent)
+	if item_weight_kg <= 0 then
+		return heavy_chance
+	end
+	local scaled_chance = heavy_chance * budget_kg / item_weight_kg
+	return math.max(floor_chance, math.min(heavy_chance, scaled_chance))
+end
+
+---Takes one theft from the remaining candidates, most valuable first. First each item heavier than the cap gets one roll, most valuable first; the first success is a theft of that item alone and is removed from remaining_candidates. Without a heavy success, the items that fit the cap are taken greedily, and the items that do not fit stay for the next theft.
+---@param remaining_candidates EllionTraderBankingTheftCandidate[] candidates not taken yet, most valuable first. A heavy item taken alone is removed from this list in place.
+---@return EllionTraderBankingTheftCandidate[] theft_items the items of this theft
+---@return EllionTraderBankingTheftCandidate[] leftover_candidates the candidates not taken by this theft
+local function take_one_theft(remaining_candidates)
+	local budget_kg = math.max(0, tonumber(settings.theft_budget_kg) or 0)
+	for candidate_index, candidate in ipairs(remaining_candidates) do
+		if candidate.weight > budget_kg then
+			local heavy_chance = heavy_item_chance(candidate.weight, budget_kg)
+			if math.random() < heavy_chance then
+				table.remove(remaining_candidates, candidate_index)
+				debug_log_line("heavy item %s, %s kg, stolen alone with chance %s percent", candidate.section, string.format("%.1f", candidate.weight), string.format("%.1f", heavy_chance * 100))
+				return { candidate }, remaining_candidates
+			end
+		end
+	end
+	local budget_left_kg = budget_kg
+	local theft_items = {}
+	local leftover_candidates = {}
+	for _, candidate in ipairs(remaining_candidates) do
+		if candidate.weight <= budget_left_kg then
+			theft_items[#theft_items + 1] = candidate
+			budget_left_kg = budget_left_kg - candidate.weight
+		else
+			leftover_candidates[#leftover_candidates + 1] = candidate
+		end
+	end
+	return theft_items, leftover_candidates
+end
+
+---Removes the chosen items from the server. Runs after the inventory iteration, never inside it.
+---@param chosen_item_ids integer[] ids of the items to release
+---@return nil
+local function release_chosen_items(chosen_item_ids)
+	for _, item_id in ipairs(chosen_item_ids) do
+		local item_server_object = alife_object(item_id)
+		if item_server_object then
+			alife_release(item_server_object)
+		end
+	end
+end
+
+---Refreshes the loot window when it still shows the robbed stash, then shows the robbed message. Runs under pcall through on_refresh_time_event.
+---@param box_id integer id of the robbed box, passed by CreateTimeEvent
+---@return nil
+local function refresh_after_theft(box_id)
+	local inventory_module = rawget(_G, "ui_inventory")
+	local open_window = nil
+	if type(inventory_module) == "table" then
+		open_window = rawget(inventory_module, "GUI")
+	end
+	if open_window and open_window:IsShown() and open_window.npc_id == box_id then
+		local update_ok, update_error = pcall(open_window.On_Item_Update, open_window)
+		if not update_ok then
+			log_line("!", "loot window refresh failed: %s", tostring(update_error))
+		end
+	end
+	actor_menu.set_msg(1, game.translate_string(ROBBED_MESSAGE_STRING_ID), ROBBED_MESSAGE_SECONDS)
+end
+
+---Time event: refreshes the loot window and shows the robbed message once. Only the box id is passed in, never a game object.
+---@param box_id integer id of the robbed box, passed by CreateTimeEvent
+---@return boolean finished always true, the event runs once
+local function on_refresh_time_event(box_id)
+	local refresh_ok, refresh_error = pcall(refresh_after_theft, box_id)
+	if not refresh_ok then
+		log_line("!", "refresh after theft failed: %s", tostring(refresh_error))
+	end
+	return true
+end
+
+---Runs the thefts of one opening: one theft per successful roll, the items released after the iteration, and one refresh event. Logs one line per theft.
+---@param box_object game_object the stash being opened
+---@param stash_kind string "backpack" or "normal"
+---@param success_count integer number of successful rolls, one theft each
+---@return nil
+local function commit_thefts(box_object, stash_kind, success_count)
+	local box_id = box_object:id()
+	local remaining_candidates = collect_theft_candidates(box_object)
+	table.sort(remaining_candidates, is_more_valuable)
+	local chosen_item_ids = {}
+	for _ = 1, success_count do
+		if #remaining_candidates == 0 then
+			break
+		end
+		local theft_items = nil
+		theft_items, remaining_candidates = take_one_theft(remaining_candidates)
+		if #theft_items > 0 then
+			local theft_weight_kg = 0
+			for _, theft_item in ipairs(theft_items) do
+				chosen_item_ids[#chosen_item_ids + 1] = theft_item.id
+				theft_weight_kg = theft_weight_kg + theft_item.weight
+			end
+			log_line(nil, "stash %s (%s) lost %s items, %s kg", tostring(box_id), stash_kind, tostring(#theft_items), string.format("%.1f", theft_weight_kg))
+		end
+	end
+	if #chosen_item_ids == 0 then
+		return
+	end
+	release_chosen_items(chosen_item_ids)
+	CreateTimeEvent(REFRESH_TIME_EVENT_GROUP, "refresh_" .. tostring(box_id), 0, on_refresh_time_event, box_id)
+end
+
+---Rolls one opening of a tracked stash: moves the clock, then rolls for each due period and commits the thefts. While depletion is off the clock still moves, so the off time is not robbed later.
+---@param box_object game_object the stash being opened
+---@param stash_record EllionTraderBankingTrackedStash the tracked record of the stash
+---@return nil
+local function roll_on_open(box_object, stash_record)
+	local box_id = box_object:id()
+	local due_periods = advance_clock(stash_record, game.get_game_time())
+	if settings.depletion_enabled ~= true then
+		debug_log_line("stash %s: depletion is off, %s periods discarded", tostring(box_id), tostring(due_periods))
+		return
+	end
+	if due_periods <= 0 then
+		debug_log_line("stash %s: no period due", tostring(box_id))
+		return
+	end
+	local stash_kind = get_stash_kind(box_id, box_object:section())
+	local success_count = count_successful_rolls(stash_kind, due_periods)
+	debug_log_line("stash %s (%s): %s periods due, %s successful rolls", tostring(box_id), stash_kind, tostring(due_periods), tostring(success_count))
+	if success_count > 0 then
+		commit_thefts(box_object, stash_kind, success_count)
+	end
+end
+
+---Body of the physic_object_on_use_callback. Only the actor opening an inventory box counts. Tracks a player-made stash on its first opening, then returns without a roll. Runs under run_guarded.
+---@param box_object game_object the object used
+---@param who_object game_object|nil the user, nil when the engine did not pass it
+---@return nil
+local function run_physic_object_use(box_object, who_object)
+	if not who_object or who_object:id() ~= AC_ID then
+		return
+	end
+	if not IsInvbox(box_object) then
+		return
+	end
+	local box_id = box_object:id()
+	local box_section = box_object:section()
+	if is_protected_stash(box_id, box_section) then
+		local protected_record = tracked_stashes[box_id]
+		if protected_record then
+			-- the clock still moves while the option protects the stash, so that time is not robbed when the option is turned off
+			advance_clock(protected_record, game.get_game_time())
+			debug_log_line("stash %s protected, clock moved, due periods discarded", tostring(box_id))
+		end
+		return
+	end
+	local stash_record = tracked_stashes[box_id]
+	if stash_record == nil then
+		if is_player_created_stash(box_id) then
+			track_stash(box_id)
+		end
+		return
+	end
+	if stash_record.section ~= box_section then
+		log_line("~", "stash %s changed section from %s to %s, tracked again with no roll", tostring(box_id), tostring(stash_record.section), tostring(box_section))
+		start_tracking(box_id, box_section)
+		return
+	end
+	roll_on_open(box_object, stash_record)
+end
+
+-- ----------------------------------------------------------------------
+-- Pruning and bodies of the engine callbacks
+-- ----------------------------------------------------------------------
+
+---Drops tracked stashes whose server object is gone or whose section changed. Runs under run_guarded through on_actor_first_update.
+---@return nil
+local function prune_tracked_stashes()
+	for box_id, stash_record in pairs(tracked_stashes) do
+		local stash_server_object = alife_object(box_id)
+		if not stash_server_object or stash_server_object:section_name() ~= stash_record.section then
+			tracked_stashes[box_id] = nil
+			log_line("~", "stash %s dropped from depletion, its object is missing or changed", tostring(box_id))
+		end
+	end
+end
+
+---Body of actor_on_first_update: reloads the settings, then prunes the tracked stashes.
+---@return nil
+local function run_first_update()
+	reload_settings()
+	prune_tracked_stashes()
+end
+
+---Body of actor_on_stash_remove: forgets the stash, which is about to be released.
+---@param stash_remove_data table callback data, stash_id is the box id
+---@return nil
+local function forget_removed_stash(stash_remove_data)
+	tracked_stashes[stash_remove_data.stash_id] = nil
+end
+
+---Copies the saved stealable items of a record into a fresh table, turning the item id keys back into numbers and dropping malformed entries. Older saves have no field, so nil is returned for them.
+---@param saved_stealable_items any saved stealable_items field of a record, nil in older saves
+---@return table<integer, string>|nil loaded_stealable_items the valid item id -> section entries, nil when the record has none
+local function copy_saved_stealable_items(saved_stealable_items)
+	if type(saved_stealable_items) ~= "table" then
+		return nil
+	end
+	local loaded_stealable_items = {}
+	for saved_item_key, saved_item_section in pairs(saved_stealable_items) do
+		local item_id = tonumber(saved_item_key)
+		if item_id and type(saved_item_section) == "string" then
+			loaded_stealable_items[item_id] = saved_item_section
+		end
+	end
+	return loaded_stealable_items
+end
+
+---Copies the saved stashes into a fresh table, turning the keys back into numbers and dropping malformed records.
+---@param saved_stashes table saved table of box id -> record
+---@return table<integer, EllionTraderBankingTrackedStash> loaded_stashes the valid records
+local function copy_saved_stashes(saved_stashes)
+	local loaded_stashes = {}
+	for saved_key, saved_record in pairs(saved_stashes) do
+		local box_id = tonumber(saved_key)
+		if box_id and type(saved_record) == "table" and type(saved_record.section) == "string" and type(saved_record.last_processed) == "table" then
+			loaded_stashes[box_id] = {
+				section = saved_record.section,
+				last_processed = saved_record.last_processed,
+				carry_seconds = tonumber(saved_record.carry_seconds) or 0,
+				stealable_items = copy_saved_stealable_items(saved_record.stealable_items),
+			}
+		else
+			log_line("~", "saved depletion record %s is malformed, dropped", tostring(saved_key))
+		end
+	end
+	return loaded_stashes
+end
+
+---Body of save_state: writes the tracked stashes into the save.
+---@param save_data table save data of the engine
+---@return nil
+local function save_depletion_state(save_data)
+	save_data[SAVE_KEY] = { stashes = tracked_stashes }
+end
+
+---Body of load_state: reads the tracked stashes of the save, or starts empty when the save has none.
+---@param save_data table save data of the engine
+---@return nil
+local function load_depletion_state(save_data)
+	local saved_block = save_data[SAVE_KEY]
+	tracked_stashes = {}
+	if type(saved_block) == "table" and type(saved_block.stashes) == "table" then
+		tracked_stashes = copy_saved_stashes(saved_block.stashes)
+	end
+	save_data[SAVE_KEY] = nil
+end
+
+---Engine callback actor_on_item_put_in_box. Starts depletion for the box. Anti-Lag fires it twice, which is harmless because a tracked box is not tracked again.
+---@param box_object game_object the box the item went into
+---@param put_item_object game_object the item put in, not used
+---@return nil
+local function on_item_put_in_box(box_object, put_item_object)
+	run_guarded("actor_on_item_put_in_box", track_put_in_box, box_object)
+end
+
+---Engine callback physic_object_on_use_callback. Rolls depletion when the actor opens a tracked stash.
+---@param box_object game_object the object used
+---@param who_object game_object|nil the user, nil when the engine did not pass it
+---@return nil
+local function on_physic_object_use(box_object, who_object)
+	run_guarded("physic_object_on_use_callback", run_physic_object_use, box_object, who_object)
+end
+
+---Engine callback actor_on_stash_create. Starts depletion for the stash the player made.
+---@param stash_create_data table callback data, stash_id is the box id
+---@return nil
+local function on_stash_create(stash_create_data)
+	run_guarded("actor_on_stash_create", track_created_stash, stash_create_data)
+end
+
+---Engine callback actor_on_stash_remove. Forgets the removed stash.
+---@param stash_remove_data table callback data, stash_id is the box id
+---@return nil
+local function on_stash_remove(stash_remove_data)
+	run_guarded("actor_on_stash_remove", forget_removed_stash, stash_remove_data)
+end
+
+---Engine callback actor_on_first_update. Reloads the settings and prunes the tracked stashes.
+---@return nil
+local function on_actor_first_update()
+	run_guarded("actor_on_first_update", run_first_update)
+end
+
+---Engine callback on_option_change. Reloads the settings after an MCM change.
+---@return nil
+local function on_option_change()
+	run_guarded("on_option_change", reload_settings)
+end
+
+---Engine callback save_state. Writes the tracked stashes into the save.
+---@param save_data table save data of the engine
+---@return nil
+local function on_save_state(save_data)
+	run_guarded("save_state", save_depletion_state, save_data)
+end
+
+---Engine callback load_state. Reads the tracked stashes of the save.
+---@param save_data table save data of the engine
+---@return nil
+local function on_load_state(save_data)
+	run_guarded("load_state", load_depletion_state, save_data)
+end
+
+---Engine entry point. Registers the callbacks once, reloads the settings and reads the backpack keep list once.
+---@return nil
+function on_game_start()
+	if not callbacks_installed then
+		RegisterScriptCallback("actor_on_item_put_in_box", on_item_put_in_box)
+		RegisterScriptCallback("physic_object_on_use_callback", on_physic_object_use)
+		RegisterScriptCallback("actor_on_stash_create", on_stash_create)
+		RegisterScriptCallback("actor_on_stash_remove", on_stash_remove)
+		RegisterScriptCallback("actor_on_first_update", on_actor_first_update)
+		RegisterScriptCallback("on_option_change", on_option_change)
+		RegisterScriptCallback("save_state", on_save_state)
+		RegisterScriptCallback("load_state", on_load_state)
+		callbacks_installed = true
+	end
+	reload_settings()
+	if not keep_item_sections_read then
+		keep_item_sections_read = true
+		local keep_read_ok, keep_read_error = pcall(read_keep_item_sections)
+		if not keep_read_ok then
+			keep_item_sections = {}
+			log_line("!", "backpack keep list could not be read, nothing is kept: %s", tostring(keep_read_error))
+		end
+	end
+end

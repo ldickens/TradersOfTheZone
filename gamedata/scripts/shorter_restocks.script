@@ -1,0 +1,234 @@
+-- ======================================================================
+-- Ellion's ShorterRestocks: sets each trader's next restock time. Wraps trade_manager.update and
+-- writes the trader's resupply_time, so the vanilla restock gate passes at the trader's next target
+-- time: a delivery slot (scheduled mode) or a countdown from the last restock (countdown mode).
+-- Standalone: depends only on base Anomaly. Installed by on_game_start.
+-- Credits: the GameTimeTable format and the restock window follow artifax's trader_autoinject and
+-- Demonized's Trader Destockifier (see README Credits).
+-- Part of Ellion's ShorterRestocks. This file holds the settings, the public tables and the API.
+-- The rest lives in shorter_restocks_utils, shorter_restocks_regions, shorter_restocks_schedule and
+-- shorter_restocks_hooks, and the MCM options in shorter_restocks_mcm. All are called at call time.
+-- ======================================================================
+
+-- Registered callbacks: on_game_start registers them once
+local callbacks_registered = false
+
+-- Current settings. Replaced (never edited) on every MCM change, so read it at use time.
+local settings = {}
+
+-- ----------------------------------------------------------------------
+-- Public, monkey-patchable tables. Change them from a separate script in on_game_start (see README).
+-- ----------------------------------------------------------------------
+
+-- Level name -> region ("south", "central" or "north"). Levels not listed use the unknown_region setting.
+level_regions = {
+	-- south
+	k00_marsh = "south",
+	l01_escape = "south",
+	l02_garbage = "south",
+	l03_agroprom = "south",
+	l03u_agr_underground = "south",
+	l04_darkvalley = "south",
+	l04u_labx18 = "south",
+	k01_darkscape = "south",
+	-- central
+	l05_bar = "central",
+	l06_rostok = "central",
+	l07_military = "central",
+	l08_yantar = "central",
+	l08u_brainlab = "central",
+	l09_deadcity = "central",
+	k02_trucks_cemetery = "central",
+	l10_red_forest = "central",
+	l10_limansk = "central",
+	-- north
+	l10_radar = "north",
+	l10u_bunker = "north",
+	l11_hospital = "north",
+	l11_pripyat = "north",
+	l12_stancia = "north",
+	l12_stancia_2 = "north",
+	l12u_sarcofag = "north",
+	l12u_control_monolith = "north",
+	l13_generators = "north",
+	l13u_warlab = "north",
+	zaton = "north",
+	jupiter = "north",
+	jupiter_underground = "north",
+	pripyat = "north",
+	labx8 = "north",
+}
+
+-- Trader section -> region. Checked before level_regions.
+trader_region_overrides = {}
+
+-- Trader section -> true. Excluded traders are not scheduled and keep vanilla restock timing.
+excluded_trader_sections = {}
+
+-- ----------------------------------------------------------------------
+-- Shape documentation (type annotations only)
+-- ----------------------------------------------------------------------
+
+---@class ShorterRestocksSettings
+---@field enable boolean Mod on/off (MCM "enable")
+---@field mode string "scheduled" or "countdown" (MCM "mode")
+---@field delivery_hour_1 number Delivery slot hour 0-23, or -1 when disabled
+---@field delivery_hour_2 number Delivery slot hour 0-23, or -1 when disabled
+---@field delivery_hour_3 number Delivery slot hour 0-23, or -1 when disabled
+---@field delivery_hour_4 number Delivery slot hour 0-23, or -1 when disabled
+---@field scheduled_min_gap_hours number Gap in hours used by scheduled mode when regions are off
+---@field countdown_hours number Countdown length in hours
+---@field countdown_deviation_hours number Random deviation (+/-) around countdown_hours
+---@field use_regions boolean True when the gap comes from the trader's region range
+---@field south_min_hours number
+---@field south_max_hours number
+---@field central_min_hours number
+---@field central_max_hours number
+---@field north_min_hours number
+---@field north_max_hours number
+---@field unknown_region string Region used for traders on a level that is not listed
+---@field debug_mode boolean Trace lines for every schedule and restock
+
+-- ----------------------------------------------------------------------
+-- Settings (MCM defaults first, then the current MCM values when MCM is present)
+-- ----------------------------------------------------------------------
+
+--- Recursively copies every option default found in an MCM group list into defaults_table.
+---@param option_groups table[] MCM "gr" list (nested groups are walked too)
+---@param defaults_table table<string, any> Table that receives option id -> default
+---@return nil
+local function collect_option_defaults(option_groups, defaults_table)
+	for _, option in ipairs(option_groups) do
+		if option.gr then
+			collect_option_defaults(option.gr, defaults_table)
+		end
+		if option.def ~= nil then
+			defaults_table[option.id] = option.def
+		end
+	end
+end
+
+--- Reads the default value of every option from the MCM op table.
+---@return table<string, any> default_values Option id -> default (empty when the MCM script is missing)
+local function read_option_defaults()
+	local default_values = {}
+	local mcm_module = shorter_restocks_mcm
+	if mcm_module and mcm_module.op and mcm_module.op.gr then
+		for _, page in ipairs(mcm_module.op.gr) do
+			if page.gr then
+				collect_option_defaults(page.gr, default_values)
+			end
+		end
+	end
+	return default_values
+end
+
+--- Builds the settings: MCM defaults, overridden by the current MCM values when MCM is present.
+---@return ShorterRestocksSettings loaded_settings Current settings
+local function load_settings()
+	local loaded_settings = read_option_defaults()
+	if ui_mcm then
+		for setting_key in pairs(loaded_settings) do
+			local read_succeeded, option_value = pcall(ui_mcm.get, "traders_of_the_zone/shorter_restocks/sr_general/" .. setting_key)
+			if read_succeeded and option_value ~= nil then
+				loaded_settings[setting_key] = option_value
+			end
+		end
+	end
+	if not shorter_restocks_utils.REGION_SETTING_KEYS[loaded_settings.unknown_region] then
+		loaded_settings.unknown_region = "central"
+	end
+	return loaded_settings
+end
+
+settings = load_settings()
+
+-- internal: used by shorter_restocks_regions, shorter_restocks_schedule, shorter_restocks_hooks
+--- Returns the current settings table. settings is replaced on every option change, so never cache it.
+---@return ShorterRestocksSettings current_settings The current settings
+function get_settings()
+	return settings
+end
+
+-- ----------------------------------------------------------------------
+-- MCM / engine callbacks
+-- ----------------------------------------------------------------------
+
+--- Reloads the settings when the actor first updates.
+---@return nil
+local function on_actor_first_update()
+	settings = load_settings()
+end
+
+--- Reloads the settings after an MCM change, then re-rolls every record from its last restock.
+---@return nil
+local function on_option_change()
+	settings = load_settings()
+	shorter_restocks_hooks.reroll_all_records()
+end
+
+-- ----------------------------------------------------------------------
+-- Public API. Every trader function calls sync_trader first. Getters return copies.
+-- ----------------------------------------------------------------------
+
+--- Reports whether the schedule is applied: enabled in MCM and the trade update hook is installed.
+---@return boolean active True when restocks follow the schedule
+function is_active()
+	return settings.enable == true and shorter_restocks_hooks.is_hook_installed()
+end
+
+--- Returns a copy of a trader's last restock time.
+---@param trader_id integer Game object id of the trader
+---@return GameTimeTable|nil last_restock Copy of the last restock time, or nil when the trader is skipped or has no resupply time
+function get_last_restock_time(trader_id)
+	local record = shorter_restocks_hooks.sync_trader(trader_id)
+	if not record then
+		return nil
+	end
+	return shorter_restocks_utils.copy_game_time_table(record.last_restock)
+end
+
+--- Returns a copy of a trader's next restock target.
+---@param trader_id integer Game object id of the trader
+---@return GameTimeTable|nil next_restock Copy of the next restock target, or nil when the trader is skipped or has no resupply time
+function get_next_restock_time(trader_id)
+	local record = shorter_restocks_hooks.sync_trader(trader_id)
+	if not record then
+		return nil
+	end
+	return shorter_restocks_utils.copy_game_time_table(record.next_restock)
+end
+
+--- Returns the seconds between a trader's last restock and its next target.
+---@param trader_id integer Game object id of the trader
+---@return number|nil interval_seconds Seconds from last restock to next target, or nil when the trader is skipped or has no resupply time
+function get_restock_interval_seconds(trader_id)
+	local record = shorter_restocks_hooks.sync_trader(trader_id)
+	if not record then
+		return nil
+	end
+	return (shorter_restocks_utils.game_time_to_milliseconds(record.next_restock) - shorter_restocks_utils.game_time_to_milliseconds(record.last_restock)) / shorter_restocks_utils.MS_PER_SECOND
+end
+
+--- Returns the region of a trader ("south", "central" or "north").
+---@param trader_id integer Game object id of the trader
+---@return string|nil region Region name, or nil when the trader is skipped or has no resupply time
+function get_trader_region(trader_id)
+	if not shorter_restocks_hooks.sync_trader(trader_id) then
+		return nil
+	end
+	return shorter_restocks_regions.resolve_trader_region(trader_id)
+end
+
+--- Engine entry point: registers the callbacks once and installs the trade update hook.
+---@return nil
+function on_game_start()
+	if not callbacks_registered then
+		callbacks_registered = true
+		RegisterScriptCallback("actor_on_first_update", on_actor_first_update)
+		RegisterScriptCallback("on_option_change", on_option_change)
+		RegisterScriptCallback("save_state", shorter_restocks_hooks.on_save_state)
+		RegisterScriptCallback("load_state", shorter_restocks_hooks.on_load_state)
+	end
+	shorter_restocks_hooks.install_trade_update_hook()
+end

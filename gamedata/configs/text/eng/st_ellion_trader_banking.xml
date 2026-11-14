@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+
+	<string id="st_ellion_trader_banking_dialog_actor">
+		<text>I'd like to use my bank.</text>
+	</string>
+	<string id="st_ellion_trader_banking_dialog_npc">
+		<text>Sure. Your things are where you left them.</text>
+	</string>
+	<string id="st_ellion_trader_banking_full">
+		<text>This bank is full. Capacity: %s kg.</text>
+	</string>
+	<string id="st_ellion_trader_banking_buy_request_actor">
+		<text>I'd like to open a bank with you.</text>
+	</string>
+	<string id="st_ellion_trader_banking_buy_offer_npc">
+		<text>It will cost you %s RU to open a bank box here, with %s kg of space. Do you still want this deal?</text>
+	</string>
+	<string id="st_ellion_trader_banking_buy_npc">
+		<text>Deal. I'll keep space for you.</text>
+	</string>
+	<string id="st_ellion_trader_banking_upgrade_request_actor">
+		<text>I need more room in my bank.</text>
+	</string>
+	<string id="st_ellion_trader_banking_upgrade_offer_npc">
+		<text>It will cost you %s RU to get %s kg more space in your bank box. Do you still want this deal?</text>
+	</string>
+	<string id="st_ellion_trader_banking_upgrade_npc">
+		<text>Done. There's more room for your things now.</text>
+	</string>
+	<string id="st_ellion_trader_banking_accept_actor">
+		<text>Yes, let's do it.</text>
+	</string>
+	<string id="st_ellion_trader_banking_decline_actor">
+		<text>No, not right now.</text>
+	</string>
+	<string id="st_ellion_trader_banking_decline_npc">
+		<text>Suit yourself. The offer stands.</text>
+	</string>
+	<string id="st_ellion_trader_banking_no_money_npc">
+		<text>Not with what you've got on you. Come back with the money.</text>
+	</string>
+	<string id="st_ellion_trader_banking_fallback">
+		<text>That will cost you. Do you still want this deal?</text>
+	</string>
+
+	<string id="st_ellion_trader_banking_stash_robbed">
+		<text>Someone has been through this stash. Some of your things are gone.</text>
+	</string>
+
+</string_table>

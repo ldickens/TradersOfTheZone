@@ -1,0 +1,524 @@
+<?xml version="1.0" encoding="windows-1251"?>
+
+<string_table>
+
+	<string id="ui_mcm_menu_trader_customizer">
+		<text>Stock</text>
+	</string>
+	<string id="ui_mcm_menu_tc_general">
+		<text>General</text>
+	</string>
+	<string id="ui_mcm_menu_tc_groups">
+		<text>Groups</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_title">
+		<text>Trader Customizer</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_groups_help">
+		<text>Types %: share of distinct item types kept (-5 = leave group untouched). Quantity %: share of copies kept per surviving type (-5 = use master).</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_enable">
+		<text>Enable</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_debug_mode">
+		<text>Debug mode</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_debug_mode_desc">
+		<text>Prints per-group trace lines to the console, plus shipment and post-storm shortage decisions for each restock.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_news_sound">
+		<text>PDA alert sound</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_news_sound_desc">
+		<text>Plays the PDA alert sound when a trader sends a message.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_global_percent">
+		<text>Global keep %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_global_percent_desc">
+		<text>Overall share of the stock kept before the per-group settings apply. 100 = no global cut.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_empty_boost">
+		<text>Empty category boost (% per category)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_empty_boost_desc">
+		<text>Each group that ends up empty adds this percent to the remaining non-empty groups, so traders still look full.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_types_deviation">
+		<text>Types randomness (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_types_deviation_desc">
+		<text>Random +/- deviation applied to each group's kept share on every restock. 20 = share varies by up to 20% up or down.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_quantity_percent">
+		<text>Master quantity keep %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_quantity_percent_desc">
+		<text>Share of copies kept per surviving item type, used by every group set to -5 quantity.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_quantity_deviation">
+		<text>Quantity randomness (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_quantity_deviation_desc">
+		<text>Random +/- deviation applied to the copies kept for each item type on every restock.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_rarity_bias">
+		<text>Rarity bias (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_general_rarity_bias_desc">
+		<text>0 = every item type has the same chance to survive. 100 = expensive item types are much less likely to survive than cheap ones.</text>
+	</string>
+
+	<string id="ui_mcm_trader_customizer_grp_guns">
+		<text>Two-handed weapons</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_handguns">
+		<text>Pistols</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_knives">
+		<text>Knives</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_attachments">
+		<text>Weapon attachments</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_explosives">
+		<text>Explosives (grenades, rockets)</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_ammo_basic">
+		<text>Ammo - basic (FMJ, buckshot, hollow point, etc.)</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_ammo_ap">
+		<text>Ammo - AP (armor piercing)</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_ammo_special">
+		<text>Ammo - special (heavy and exotic rounds)</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_outfits">
+		<text>Outfits</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_helmets">
+		<text>Helmets</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_backpacks">
+		<text>Backpacks</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_belt">
+		<text>Belt attachments</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_food">
+		<text>Food and drinks</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_medical">
+		<text>Medical items</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_repair">
+		<text>Repair items</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_mags">
+		<text>Magazines (Mags Redux)</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_guns_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_guns_types_desc">
+		<text>Rifles, shotguns, SMGs, snipers, machine guns and launchers. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_guns_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_guns_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_handguns_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_handguns_types_desc">
+		<text>Pistols and revolvers. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_handguns_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_handguns_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_knives_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_knives_types_desc">
+		<text>Knives and other melee weapons. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_knives_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_knives_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_attachments_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_attachments_types_desc">
+		<text>Scopes, silencers, grenade launchers and other weapon add-ons. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_attachments_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_attachments_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_explosives_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_explosives_types_desc">
+		<text>Hand grenades and launcher rounds (rockets, VOG grenades). Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_explosives_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_explosives_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_basic_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_basic_types_desc">
+		<text>Ammo for most weapons: FMJ, buckshot, hollow point and similar rounds. Damaged (_bad and _verybad) boxes share their round's tier. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched. Whitelisted pistol and shotgun rounds (9x18 FMJ/PMM, 9x19 FMJ/PBP, .45 FMJ, basic buckshot and slugs) are never cut.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_basic_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_basic_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_ap_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_ap_types_desc">
+		<text>Armor piercing rounds: every _ap round, plus 7N14 and SS190 5.7x28. Damaged (_bad and _verybad) boxes share their round's tier. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_ap_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_ap_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_special_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_special_types_desc">
+		<text>Heavy and exotic rounds: dart, bull, .300 Magnum, .50 BMG, Gauss, Barrikada, .338, and modded ammo with tier 5 or higher. Damaged (_bad and _verybad) boxes share their round's tier. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_special_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_special_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_outfits_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_outfits_types_desc">
+		<text>Body armor and suits. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_outfits_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_outfits_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_helmets_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_helmets_types_desc">
+		<text>Helmets, gas masks and other headgear. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_helmets_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_helmets_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_backpacks_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_backpacks_types_desc">
+		<text>Backpacks. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_backpacks_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_backpacks_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_belt_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_belt_types_desc">
+		<text>Artefact-slot attachments such as kevlar plates, titanium grids and side saddles. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_belt_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_belt_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_food_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_food_types_desc">
+		<text>Food, drinks and cooked mutant meat. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_food_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_food_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_medical_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_medical_types_desc">
+		<text>Medkits, bandages, pills, stimulants and other medicine. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_medical_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_medical_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_repair_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_repair_types_desc">
+		<text>Repair kits, tools and upgrade kits. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_repair_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_repair_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_mags_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_mags_types_desc">
+		<text>Weapon magazines. Only used when Mags Redux is installed. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_mags_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_mags_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+
+	<string id="ui_mcm_menu_tc_events">
+		<text>Events</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_events_shipments_heading">
+		<text>Shipments: occasional stock boost for one category after a restock</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_events_shortage_heading">
+		<text>Post-storm shortage: lean restock after an emission or psi storm</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shipments_enable">
+		<text>Enable shipments</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shipments_enable_desc">
+		<text>After a restock, a trader may receive a shipment: one random category is boosted and the trader sends PDA news about it.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shipment_chance">
+		<text>Shipment chance per restock (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shipment_chance_desc">
+		<text>Chance that a trader restock includes a shipment. 0 = never, 100 = every restock.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shipment_boost">
+		<text>Shipment boost (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shipment_boost_desc">
+		<text>Multiplier applied to the boosted category's kept share. 300 = three times as much of that category survives the trim. 100 = no boost.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shipment_news">
+		<text>Shipment PDA news</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shipment_news_desc">
+		<text>Send a PDA news message when a shipment arrives and the boosted category has items in stock.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shortage_enable">
+		<text>Enable post-storm shortage</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shortage_enable_desc">
+		<text>The first restock of each trader after an emission or psi storm is lean, so traders run low after a storm.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shortage_percent">
+		<text>Shortage keep (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shortage_percent_desc">
+		<text>Multiplier applied to all categories on the lean restock. 50 = half the usual kept share. 100 = no shortage.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shortage_window_hours">
+		<text>Shortage window (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shortage_window_hours_desc">
+		<text>Game hours after a storm ends in which a trader's next restock is lean. Restocks after the window are normal.</text>
+	</string>
+
+	<string id="ui_mcm_menu_tc_depletion">
+		<text>Depletion</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_depletion_heading">
+		<text>Dynamic depletion: between restocks, trader stock slowly runs down as stalkers buy supplies</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_depletion_enable">
+		<text>Enable depletion</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_depletion_enable_desc">
+		<text>Between restocks, traders slowly lose copies of their stock. Off = stock stays as the last restock left it.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_tick_minutes">
+		<text>Tick length (game minutes)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_tick_minutes_desc">
+		<text>Each tick, every stock section gets one chance per group rate to lose a copy. 60 = one tick per game hour.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_max_catchup_ticks">
+		<text>Catch-up limit (ticks)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_max_catchup_ticks_desc">
+		<text>A trader that was away (another level, or offline) catches up on the ticks that passed, up to this many. Longer absences are capped here.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_rate_multiplier">
+		<text>Rate multiplier (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_rate_multiplier_desc">
+		<text>Scales every group rate below. 100 = the rates as set, 0 = no depletion, 300 = three times as fast.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_min_copies">
+		<text>Minimum copies</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_min_copies_desc">
+		<text>Every stock section keeps at least this many copies. Bandages, medkits and some ammo keep their own higher minimum.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_food_rate">
+		<text>Food and drinks rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_food_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_medical_rate">
+		<text>Medical items rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_medical_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_ammo_basic_rate">
+		<text>Ammo - basic rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_ammo_basic_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_repair_rate">
+		<text>Repair items rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_repair_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_explosives_rate">
+		<text>Explosives rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_explosives_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_ammo_ap_rate">
+		<text>Ammo - AP rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_ammo_ap_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_attachments_rate">
+		<text>Weapon attachments rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_attachments_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_mags_rate">
+		<text>Magazines rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_mags_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_ammo_special_rate">
+		<text>Ammo - special rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_ammo_special_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_handguns_rate">
+		<text>Pistols rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_handguns_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_guns_rate">
+		<text>Two-handed weapons rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_guns_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_knives_rate">
+		<text>Knives rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_knives_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_outfits_rate">
+		<text>Outfits rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_outfits_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_helmets_rate">
+		<text>Helmets rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_helmets_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_backpacks_rate">
+		<text>Backpacks rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_backpacks_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_belt_rate">
+		<text>Belt attachments rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_belt_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_ungrouped_rate">
+		<text>Ungrouped items rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_ungrouped_rate_desc">
+		<text>Artifacts, misc and other items no group covers, plus the common ammo the Ammo groups leave out. Chance per tick that one copy is bought. 0 = never, 100 = every tick.</text>
+	</string>
+
+	<string id="ui_mcm_menu_tc_contacts">
+		<text>Contacts</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_contacts_title">
+		<text>Trader contacts: exchange PDA contacts with traders and get news when their stock comes in</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_contacts_contacts_enable">
+		<text>Enable trader contacts</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_contacts_contacts_enable_desc">
+		<text>Adds the contact exchange and stock update notification options to trader dialogues (with DXML). In dialogue with each trader, you can choose whether to be notified for restocks, special deliveries, both, or neither. Without DXML, a trader becomes a contact on the first trade. Contacts keep their restock timer on any level.</text>
+	</string>
+
+
+</string_table>

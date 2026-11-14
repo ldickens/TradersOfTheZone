@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<w>
+	<!-- Shipments button of the courier. Same look as takeall_button in ui_inventory_16.xml. The script sets its position at runtime, right of Take All. The label is the string id st_ellion_courier_shipments_button. -->
+	<shipments_button x="0" y="0" width="100" height="24" stretch="1">
+		<texture>ui_inGame2_inventory_button</texture>
+		<text font="graffiti22" align="c">st_ellion_courier_shipments_button</text>
+		<text_color>
+			<e r="200" g="200" b="200"/>
+			<t color="ui_white"/>
+			<d r="110" g="110" b="110"/>
+			<h color="ui_black"/>
+		</text_color>
+	</shipments_button>
+	<!-- Shipment pane of the courier, above the bank container of the npc pane. shipment_cont copies the cont_bag node of ui_inventory_16.xml (stretch, no children), so its cells render the same. The script sets the position and size of all pane nodes at runtime from the bank container. The weight label and the fee label have no default text: the script sets them from the string ids st_ellion_courier_shipment_weight and st_ellion_courier_fee_eta. -->
+	<shipment_cont x="12" y="482" width="342" height="240" stretch="1"/>
+	<shipment_weight x="12" y="460" width="342" height="18">
+		<text align="l" font="letterica16" color="ui_3"/>
+	</shipment_weight>
+	<shipment_fee x="12" y="460" width="342" height="18">
+		<text align="r" font="letterica16" color="ui_3"/>
+	</shipment_fee>
+	<!-- Thin line between the shipment cells and the bank container of the npc pane. Texture ui_inGame2_hint_wnd_bar_alfa_line_16 is listed in configs/ui/textures_descr/ui_actor_hint_wnd.xml. -->
+	<shipment_separator x="12" y="456" width="342" height="2" stretch="1">
+		<texture>ui_inGame2_hint_wnd_bar_alfa_line_16</texture>
+	</shipment_separator>
+	<!-- Destination dropdown of the shipment pane. Same look as the preset combo of ui_options_16.xml. The script sets its position at runtime. Its width is fixed here, because the engine sizes the combo from this XML at init and ignores a width set later with SetWndRect. -->
+	<shipment_destination x="12" y="456" width="150" height="9020" stretch="1" list_length="6">
+		<list_font r="170" g="170" b="170" font="letterica16"/>
+		<texture>ui_inGame2_edit_box_2</texture>
+		<text_color>
+			<e r="170" g="170" b="170"/>
+			<d r="70" g="70" b="70"/>
+		</text_color>
+	</shipment_destination>
+	<!-- Send button of the shipment pane. Same look as shipments_button. The label is set from the script with TextControl():SetText, from the string id st_ellion_courier_send_button. -->
+	<shipment_send x="12" y="456" width="100" height="24" stretch="1">
+		<texture>ui_inGame2_inventory_button</texture>
+		<text font="graffiti22" align="c"/>
+		<text_color>
+			<e r="200" g="200" b="200"/>
+			<t color="ui_white"/>
+			<d r="110" g="110" b="110"/>
+			<h color="ui_black"/>
+		</text_color>
+	</shipment_send>
+</w>

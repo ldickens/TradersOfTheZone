@@ -1,0 +1,806 @@
+-- ======================================================================
+-- TraderCustomizer: trims trader stock after each restock.
+-- (post-restock polling, Busy Hands-safe id handling, trade-open fallback).
+-- Settings come from trader_customizer_mcm.script (MCM), with defaults read
+-- from its op table.
+-- ======================================================================
+
+-- Groups in fixed order
+local GROUP_ORDER = {
+	"guns",
+	"handguns",
+	"knives",
+	"attachments",
+	"explosives",
+	"ammo_basic",
+	"ammo_ap",
+	"ammo_special",
+	"outfits",
+	"helmets",
+	"backpacks",
+	"belt",
+	"food",
+	"medical",
+	"repair",
+	"mags",
+}
+local GROUP_SET, TYPES_KEY, QTY_KEY = {}, {}, {}
+for _, group_key in ipairs(GROUP_ORDER) do
+	GROUP_SET[group_key] = true
+	TYPES_KEY[group_key] = group_key .. "_types"
+	QTY_KEY[group_key] = group_key .. "_quantity"
+end
+
+-- MCM options that live on the tc_general page (everything else is tc_groups)
+local GENERAL_KEYS = {
+	enable = true,
+	debug_mode = true,
+	news_sound = true,
+	global_percent = true,
+	empty_boost = true,
+	types_deviation = true,
+	quantity_percent = true,
+	quantity_deviation = true,
+	rarity_bias = true,
+}
+
+-- Trader types handled by this mod (companions and -1 are never processed)
+local VALID_TRADERS = {
+	[trader_customizer_utils.SUPPLIER] = true,
+	[trader_customizer_utils.BARMAN] = true,
+	[trader_customizer_utils.MECHANIC] = true,
+	[trader_customizer_utils.MEDIC] = true,
+}
+local TYPE_NAME = {
+	[trader_customizer_utils.SUPPLIER] = "supplier",
+	[trader_customizer_utils.BARMAN] = "barman",
+	[trader_customizer_utils.MEDIC] = "medic",
+	[trader_customizer_utils.MECHANIC] = "mechanic",
+}
+
+-- ----------------------------------------------------------------------
+-- Shape documentation (type annotations only)
+-- ----------------------------------------------------------------------
+
+---@class TraderCustomizerSettings
+---@field enable boolean Mod on/off (MCM "enable")
+---@field debug_mode boolean Verbose trace logging (MCM "debug_mode")
+---@field news_sound boolean Play the PDA alert sound when a trader sends a message (MCM "news_sound")
+---@field global_percent number 0-100, global keep fraction (MCM "global_percent")
+---@field empty_boost number 0-50, boost per empty category (MCM "empty_boost")
+---@field types_deviation number 0-100, random spread of the types fraction (MCM "types_deviation")
+---@field quantity_percent number 5-100, default quantity keep percent (MCM "quantity_percent")
+---@field quantity_deviation number 0-100, random spread of the quantity fraction (MCM "quantity_deviation")
+---@field rarity_bias number 0-100, cost bias for which types survive (MCM "rarity_bias")
+---@field guns_types number
+---@field guns_quantity number
+---@field handguns_types number
+---@field handguns_quantity number
+---@field knives_types number
+---@field knives_quantity number
+---@field attachments_types number
+---@field attachments_quantity number
+---@field explosives_types number
+---@field explosives_quantity number
+---@field ammo_basic_types number
+---@field ammo_basic_quantity number
+---@field ammo_ap_types number
+---@field ammo_ap_quantity number
+---@field ammo_special_types number
+---@field ammo_special_quantity number
+---@field outfits_types number
+---@field outfits_quantity number
+---@field helmets_types number
+---@field helmets_quantity number
+---@field backpacks_types number
+---@field backpacks_quantity number
+---@field belt_types number
+---@field belt_quantity number
+---@field food_types number
+---@field food_quantity number
+---@field medical_types number
+---@field medical_quantity number
+---@field repair_types number
+---@field repair_quantity number
+---@field mags_types number
+---@field mags_quantity number
+
+---@class StockSnapshot
+---@field trader_id number Game object id of the trader
+---@field trader_type string|nil Trader type name ("supplier", "barman", "medic", "mechanic"), nil when unnamed
+---@field total integer Total number of items in the trader inventory
+---@field listed table<string, {group: string|false, ids: integer[]}> Listed sections, keyed by section name
+---@field pool table<string, table<string, integer[]>> Unlisted items: group key -> section -> item ids
+---@field merged table<string, number> Merged keep chances: section -> chance (0-100)
+
+---@class TraderCustomizerTrimModifier
+---@field global number|nil Multiplier for every group (default 1). Negative values count as 0.
+---@field groups table<string, number>|nil Per-group multipliers keyed by group key (default 1). Negative values count as 0.
+
+---@class TraderCustomizerGroupResult
+---@field types_total number Distinct unlisted sections of the group before the trim
+---@field types_kept number Distinct unlisted sections kept
+---@field copies_total number Unlisted item copies of the group before the trim
+---@field copies_kept number Unlisted item copies kept
+---@field listed_kept number Listed items of the group kept
+---@field modifier_multiplier number Product of the trim modifiers for this group (1 = unchanged)
+---@field kept_sections table<string, number> Section -> copies kept, including kept listed items
+
+---@class TraderCustomizerTrimResult
+---@field trader_id number Game object id of the trader
+---@field label string Trader label used in log lines
+---@field trader_type string|nil Trader type name, nil when unnamed
+---@field total number Total number of items in the trader inventory before the trim
+---@field removed number Items released by the trim
+---@field empty_count number Empty categories counted for the boost
+---@field boost_multiplier number Boost applied to the types fractions
+---@field groups table<string, TraderCustomizerGroupResult> Group key -> result, one entry per active group
+
+---@class ResupplyTime
+---@field Y integer
+---@field M integer
+---@field D integer
+---@field h integer
+---@field m integer
+---@field s integer
+---@field ms integer
+
+---@class TraderCustomizerTraderUpdate
+---@field trader_id integer Game object id of the trader
+---@field trader_section string Trader section
+---@field trader_name string Trader object name (npc:name(), not the display name)
+---@field restocked boolean True when this update restocked the trader
+---@field resupply_time ResupplyTime|nil Plain copy of the resupply time read after the original update, nil when incomplete
+---@field force_refresh boolean True when the update was forced
+
+-- ----------------------------------------------------------------------
+-- Settings
+-- ----------------------------------------------------------------------
+
+--- Loads the defaults from the MCM op table (works without MCM too). The tc_events, tc_contacts and
+--- tc_depletion pages are skipped: their options belong to trader_customizer_events.script,
+--- trader_customizer_alife.script and trader_customizer_depletion.script.
+---@return TraderCustomizerSettings defaults Defaults keyed by option id (empty table without MCM)
+local function load_defaults()
+	local defaults_table = {}
+	local mcm_module = trader_customizer_mcm
+	if mcm_module and mcm_module.op and mcm_module.op.gr then
+		for _, page in ipairs(mcm_module.op.gr) do
+			if page.id ~= "tc_events" and page.id ~= "tc_contacts" and page.id ~= "tc_depletion" and page.gr then
+				trader_customizer_utils.walk_defaults(page.gr, defaults_table)
+			end
+		end
+	end
+	return defaults_table
+end
+local settings = load_defaults()
+
+-- internal: used by trader_customizer_hooks
+--- Prints a "[TraderCustomizer]" debug line, only when debug_mode is on.
+---@param format_string string printf-style format string
+---@param ... any Values for the format string
+---@return nil
+function trace(format_string, ...)
+	if settings.debug_mode then
+		trader_customizer_utils.log_line("[TraderCustomizer] " .. format_string, ...)
+	end
+end
+
+-- ----------------------------------------------------------------------
+-- Public API
+-- ----------------------------------------------------------------------
+--[[
+	lists: per-section keep chance, 0-100. The value is the chance (percent) that
+	an item of that section survives a restock. 100 = always kept, 0 = always removed.
+	Later scopes override earlier ones: global, then type, then faction, then trader.
+	  global  = { section = chance }                    (key is ignored)
+	  type    = { supplier = {}, barman = {}, medic = {}, mechanic = {} }
+	  faction = { <community> = {} }   e.g. lists.faction.freedom = {...}
+	  trader  = { <npc name or section> = {} }   name checked first, then section
+
+	Monkey-patch example from another script:
+	  trader_customizer.lists.type.mechanic.wpn_ak74 = 0
+	Or use the helper:
+	  trader_customizer.set_list_entry("type", "mechanic", "wpn_ak74", 0)
+
+	classify_override: section -> group key ("guns", "food", ...) or false (ungrouped).
+	Checked before the built-in rules. Set it before game start, the classification
+	cache is never invalidated.
+]]
+lists = {
+	global = {
+		bandage = 100,
+		medkit = 100,
+		vodka = 100,
+		yadylin = 100,
+		akvatab = 100,
+		flask = 100,
+		mineral_water = 100,
+		water_drink = 100,
+		detector_radio = 100,
+		detector_geiger = 100,
+		device_pda_1 = 100,
+		device_torch_dummy = 10,
+		bolt = 100,
+		bolts_pack = 100,
+		wpn_knife = 100,
+	},
+	type = { supplier = {}, barman = {}, medic = {}, mechanic = {} },
+	faction = {},
+	trader = {},
+}
+
+classify_override = {}
+
+--[[
+	ammo_whitelist: set of lower-case base ammo sections (without _bad or _verybad), value true.
+	Whitelisted ammo is never cut by the group filters, and that includes its damaged variants
+	(_bad, _verybad) and the handmade _self variant (ammo_12x70_buck_self counts as ammo_12x70_buck).
+	Per-trader lists still apply, so a list entry can still remove a whitelisted round.
+	Edits must happen in on_game_start, before any trade, because classification is cached per section.
+
+	Monkey-patch example from another script:
+	  trader_customizer.ammo_whitelist["ammo_5.45x39_fmj"] = true
+	  trader_customizer.ammo_whitelist["ammo_12x70_buck"] = nil
+]]
+ammo_whitelist = {
+	ammo_9x18_fmj = true,
+	ammo_9x18_pmm = true,
+	ammo_9x19_fmj = true,
+	ammo_9x19_pbp = true,
+	["ammo_11.43x23_fmj"] = true,
+	ammo_12x70_buck = true,
+	ammo_12x76_zhekan = true,
+	ammo_20x70_buck = true,
+	ammo_23x75_shrapnel = true,
+}
+
+--[[
+	before_trim_modifiers: array of functions fun(trim_context) -> TraderCustomizerTrimModifier|nil.
+	Called once per trim, before any group is decided. trim_context has the trader id, label,
+	type, total and the unlisted pool counts per group (only groups present in the pool).
+	A returned table can set global (multiplier for all groups) and groups (per group key).
+	1 = unchanged, 0 = keep nothing, negative values count as 0, values above 1 are allowed
+	and still capped by the 0-1 keep fraction. Non-table returns are ignored. Errors are logged.
+	The multiplier scales the types fraction and the quantity fraction of each group.
+
+	after_trim_listeners: array of functions fun(trim_result). Called once per trim after the
+	items are released. trim_result holds ids, numbers and strings only (no game objects).
+	Errors are logged and do not stop the other listeners.
+
+	on_trader_update_listeners: array of functions fun(trader_update). Called once per trade_manager.update of a
+	  trader that could be read before the update, whether or not it restocked and whether or not the mod is enabled.
+	  trader_update is a TraderCustomizerTraderUpdate: ids, strings, booleans and a plain resupply_time copy only
+	  (no game objects). Errors are logged and do not stop the other listeners.
+
+	get_group_order(): returns a fresh copy of the group order (the keys used by groups above).
+
+	classify_section(item, section): returns the cached group key of a section ("quest", a group key, or false
+	  for ungrouped), classifying it on a cache miss. item may be nil when the section is already cached.
+	get_valid_trader(id): returns trader_object, reason, trader_type. reason is nil for a valid trader, otherwise
+	  "missing", "not_ready", "not_trader" or "error".
+	is_trader_candidate(game_object): true for a stalker or trader class (never the actor). Safe on any object,
+	  so scan code can filter with it before calling alive() or get_valid_trader.
+	get_keep_chances(trader_object, trader_type): returns the merged keep chances of one trader (section -> 0-100).
+
+	Monkey-patch example from another script:
+	  trader_customizer.before_trim_modifiers[#trader_customizer.before_trim_modifiers + 1] = function(trim_context)
+	    if trim_context.trader_type == "medic" then
+	      return { global = 0.5 }
+	    end
+	  end
+]]
+before_trim_modifiers = {}
+after_trim_listeners = {}
+on_trader_update_listeners = {}
+
+--- Returns a fresh copy of the group order, so callers can read it without touching GROUP_ORDER.
+---@return string[] group_order Group keys in trim order (a new table on every call)
+function get_group_order()
+	local group_order_copy = {}
+	for group_index, group_key in ipairs(GROUP_ORDER) do
+		group_order_copy[group_index] = group_key
+	end
+	return group_order_copy
+end
+
+--- Sets one keep chance in the public lists table.
+---@param scope string "global" (key ignored) / "type" / "faction" / "trader"
+---@param key string|nil Type name, faction name or trader name (unused for "global")
+---@param section string Item section name
+---@param chance number Keep chance, 0-100
+---@return nil
+function set_list_entry(scope, key, section, chance)
+	if scope == "global" then
+		lists.global[section] = chance
+	elseif scope == "type" then
+		lists.type[key] = lists.type[key] or {}
+		lists.type[key][section] = chance
+	elseif scope == "faction" then
+		lists.faction[key] = lists.faction[key] or {}
+		lists.faction[key][section] = chance
+	elseif scope == "trader" then
+		lists.trader[key] = lists.trader[key] or {}
+		lists.trader[key][section] = chance
+	else
+		trader_customizer_utils.log_line("! [TraderCustomizer] set_list_entry: unknown scope '%s'", tostring(scope))
+	end
+end
+
+-- true when the group's types setting is not negative (and mags are available)
+--- Checks whether a group takes part in trimming.
+---@param group_key string Group key from GROUP_ORDER
+---@return boolean active True when the group's types setting is not negative (mags also need the Mags mod)
+local function group_active(group_key)
+	local types_setting = settings[TYPES_KEY[group_key]]
+	if types_setting == nil or types_setting < 0 then
+		return false
+	end
+	if group_key == "mags" then
+		return trader_customizer_utils.mags_active() and true or false
+	end
+	return true
+end
+
+-- ----------------------------------------------------------------------
+-- Collection pass
+-- ----------------------------------------------------------------------
+--- Builds the merged keep-chance map for one trader.
+--- Order: global, then type, then faction, then trader (name, then section).
+---@param trader_object game_object Live trader
+---@param trader_type integer Trader type (see get_trader_type)
+---@return table<string, number> merged_chances Section -> keep chance (0-100)
+local function build_merged(trader_object, trader_type)
+	local merged_chances = {}
+	--- Copies every entry of one chance table into merged_chances (later calls win).
+	local function apply(chances_table)
+		if chances_table then
+			for section, chance in pairs(chances_table) do
+				merged_chances[section] = chance
+			end
+		end
+	end
+
+	apply(lists.global)
+	local type_name = TYPE_NAME[trader_type]
+	if type_name then
+		apply(lists.type[type_name])
+	end
+	local faction = trader_customizer_utils.get_real_community(trader_object, nil)
+	if faction then
+		apply(lists.faction[faction])
+	end
+	apply(lists.trader[trader_object:name()])
+	apply(lists.trader[trader_object:section()])
+	return merged_chances
+end
+
+-- One iterate_inventory pass. Returns a snapshot holding only ids (never userdata).
+--- Walks the trader inventory once and builds a StockSnapshot of ids only.
+---@param trader_object game_object Live trader
+---@param trader_type integer Trader type (see get_trader_type)
+---@return StockSnapshot stock_snapshot Ids only, never userdata
+local function collect_stock(trader_object, trader_type)
+	local merged = build_merged(trader_object, trader_type)
+	local listed, pool = {}, {}
+	for _, group_key in ipairs(GROUP_ORDER) do
+		pool[group_key] = {}
+	end
+	local total = 0
+
+	-- _ is the inventory owner passed by iterate_inventory (unused here)
+	trader_object:iterate_inventory(function(_, item)
+		total = total + 1
+		local section = item:section()
+		local group_key = trader_customizer_classify.classify(item, section)
+		if group_key == "quest" then
+			return
+		end
+		local id = item:id()
+		if merged[section] ~= nil then
+			local listed_entry = listed[section]
+			if not listed_entry then
+				listed_entry = { group = group_key, ids = {} }
+				listed[section] = listed_entry
+			end
+			listed_entry.ids[#listed_entry.ids + 1] = id
+		elseif GROUP_SET[group_key] and group_active(group_key) then
+			local group_pool = pool[group_key]
+			local section_ids = group_pool[section]
+			if not section_ids then
+				section_ids = {}
+				group_pool[section] = section_ids
+			end
+			section_ids[#section_ids + 1] = id
+		end
+	end, trader_object)
+
+	return {
+		trader_id = trader_object:id(),
+		trader_type = TYPE_NAME[trader_type],
+		total = total,
+		listed = listed,
+		pool = pool,
+		merged = merged,
+	}
+end
+
+-- ----------------------------------------------------------------------
+-- Trim (steps 1-7). Works on the snapshot only; never touches npc/item userdata.
+-- ----------------------------------------------------------------------
+-- internal: used by trader_customizer_hooks
+--- Decides which items to release from a snapshot (steps 1-7) and releases them.
+---@param stock_snapshot StockSnapshot Snapshot from collect_stock
+---@param label string Trader label used in the log line
+---@return integer removed Number of items released
+function trim_snapshot(stock_snapshot, label)
+	local current_settings = settings
+	local merged, listed, pool = stock_snapshot.merged, stock_snapshot.listed, stock_snapshot.pool
+	local total = stock_snapshot.total
+	local ids_to_release = {}
+	local kept_listed_counts = {}
+	local group_results = {}
+	for _, group_key in ipairs(GROUP_ORDER) do
+		kept_listed_counts[group_key] = 0
+		if group_active(group_key) then
+			group_results[group_key] = {
+				types_total = 0,
+				types_kept = 0,
+				copies_total = 0,
+				copies_kept = 0,
+				listed_kept = 0,
+				modifier_multiplier = 1,
+				kept_sections = {},
+			}
+		end
+	end
+
+	-- 1. Lists
+	for section, listed_entry in pairs(listed) do
+		local chance = merged[section]
+		local group_key = listed_entry.group
+		for _, id in ipairs(listed_entry.ids) do
+			if math.random() * 100 < chance then
+				if GROUP_SET[group_key] and group_active(group_key) then
+					kept_listed_counts[group_key] = kept_listed_counts[group_key] + 1
+					local listed_group_result = group_results[group_key]
+					listed_group_result.kept_sections[section] = (listed_group_result.kept_sections[section] or 0) + 1
+				end
+			else
+				ids_to_release[#ids_to_release + 1] = id
+			end
+		end
+	end
+
+	-- 2. Empty categories
+	local empty_group_count, nonempty_group_count = 0, 0
+	for _, group_key in ipairs(GROUP_ORDER) do
+		if group_active(group_key) then
+			if next(pool[group_key]) == nil and kept_listed_counts[group_key] == 0 then
+				empty_group_count = empty_group_count + 1
+			else
+				nonempty_group_count = nonempty_group_count + 1
+			end
+		end
+	end
+
+	-- 2b. Trim modifiers (extension API). Pool is unchanged by the lists stage, so the context is exact.
+	local trim_context = trader_customizer_utils.build_trim_context(stock_snapshot, label)
+	local trim_modifiers = {}
+	for _, before_trim_modifier in ipairs(before_trim_modifiers) do
+		local modifier_succeeded, modifier_result = pcall(before_trim_modifier, trim_context)
+		if not modifier_succeeded then
+			trader_customizer_utils.log_line("! [TraderCustomizer] trim modifier failed: %s", tostring(modifier_result))
+		elseif type(modifier_result) == "table" then
+			trim_modifiers[#trim_modifiers + 1] = modifier_result
+		end
+	end
+	local group_modifier_multipliers = {}
+	for _, group_key in ipairs(GROUP_ORDER) do
+		group_modifier_multipliers[group_key] = trader_customizer_utils.modifier_multiplier_for(trim_modifiers, group_key)
+	end
+
+	-- 3. Boost
+	local boost_multiplier = 1
+	if nonempty_group_count > 0 then
+		local total_boost = empty_group_count * current_settings.empty_boost / 100
+		boost_multiplier = 1 + total_boost / nonempty_group_count
+	end
+
+	local global_fraction = current_settings.global_percent / 100
+	local types_deviation_fraction = current_settings.types_deviation / 100
+	local quantity_deviation_fraction = current_settings.quantity_deviation / 100
+	local rarity_bias_fraction = current_settings.rarity_bias / 100
+
+	for _, group_key in ipairs(GROUP_ORDER) do
+		local group_pool = pool[group_key]
+		if group_active(group_key) and next(group_pool) ~= nil then
+			-- 4. Types stage
+			local section_names = {}
+			for section in pairs(group_pool) do
+				section_names[#section_names + 1] = section
+			end
+			local distinct_type_count = #section_names
+			local modifier_multiplier = group_modifier_multipliers[group_key]
+			local group_result = group_results[group_key]
+			local effective_fraction = global_fraction * (current_settings[TYPES_KEY[group_key]] / 100) * boost_multiplier * modifier_multiplier
+			if types_deviation_fraction > 0 then
+				effective_fraction = effective_fraction * (1 + (math.random() * 2 - 1) * types_deviation_fraction)
+			end
+			effective_fraction = trader_customizer_utils.clamp01(effective_fraction)
+			local types_to_keep = trader_customizer_utils.prob_round(distinct_type_count * effective_fraction)
+			group_result.types_total = distinct_type_count
+			group_result.types_kept = types_to_keep
+
+			local keyed_entries = {}
+			for i, section in ipairs(section_names) do
+				local sort_key
+				if rarity_bias_fraction == 0 then
+					sort_key = math.random()
+				else
+					-- log-space Efraimidis-Spirakis key: log(u) / w with w = cost^-bias.
+					-- Same order as u^(1/w) but no underflow to 0; larger (closer to 0) wins.
+					local random_value = math.random()
+					if random_value <= 0 then
+						random_value = 1e-12
+					end
+					sort_key = math.log(random_value) * (math.max(trader_customizer_classify.section_cost(section), 1) ^ rarity_bias_fraction)
+				end
+				keyed_entries[i] = { section = section, sort_key = sort_key }
+			end
+			table.sort(keyed_entries, function(a, b)
+				return a.sort_key > b.sort_key
+			end)
+
+			local chosen_sections = {}
+			for i = 1, distinct_type_count do
+				local section = keyed_entries[i].section
+				if i <= types_to_keep then
+					chosen_sections[section] = true
+				else
+					for _, id in ipairs(group_pool[section]) do
+						ids_to_release[#ids_to_release + 1] = id
+					end
+				end
+			end
+
+			-- 5. Quantity stage
+			local group_quantity_setting = current_settings[QTY_KEY[group_key]]
+			local base_quantity_fraction
+			if group_quantity_setting ~= nil and group_quantity_setting >= 0 then
+				base_quantity_fraction = group_quantity_setting / 100
+			else
+				base_quantity_fraction = current_settings.quantity_percent / 100
+			end
+			local copies_total, copies_kept = 0, 0
+			for section, section_ids in pairs(group_pool) do
+				local copy_count = #section_ids
+				copies_total = copies_total + copy_count
+				if chosen_sections[section] then
+					local quantity_fraction = base_quantity_fraction * modifier_multiplier
+					if quantity_deviation_fraction > 0 then
+						quantity_fraction = quantity_fraction * (1 + (math.random() * 2 - 1) * quantity_deviation_fraction)
+					end
+					quantity_fraction = trader_customizer_utils.clamp01(quantity_fraction)
+					local copies_to_keep = math.max(1, trader_customizer_utils.prob_round(copy_count * quantity_fraction))
+					for i = copies_to_keep + 1, copy_count do
+						ids_to_release[#ids_to_release + 1] = section_ids[i]
+					end
+					copies_kept = copies_kept + copies_to_keep
+					group_result.kept_sections[section] = (group_result.kept_sections[section] or 0) + copies_to_keep
+				end
+			end
+			group_result.copies_total = copies_total
+			group_result.copies_kept = copies_kept
+
+			local modifier_suffix = ""
+			if modifier_multiplier ~= 1 then
+				modifier_suffix = string.format(", modifier x%.2f", modifier_multiplier)
+			end
+			trace(
+				"%s: types %d/%d, copies %d/%d, eff %.0f%%%s",
+				group_key,
+				types_to_keep,
+				distinct_type_count,
+				copies_kept,
+				copies_total,
+				effective_fraction * 100,
+				modifier_suffix
+			)
+		end
+	end
+
+	-- 6. Release (after all decisions; never during iterate_inventory)
+	local removed = 0
+	for i = 1, #ids_to_release do
+		local server_object = alife_object(ids_to_release[i])
+		if server_object then
+			alife_release(server_object)
+			removed = removed + 1
+		end
+	end
+
+	-- 7. Logging
+	trader_customizer_utils.log_line(
+		"[TraderCustomizer] customized %s: removed %d of %d items (%d empty categories, boost x%.2f)",
+		label,
+		removed,
+		total,
+		empty_group_count,
+		boost_multiplier
+	)
+
+	-- 8. Listeners (after_trim_listeners). Payload is ids, numbers and strings only.
+	for _, group_key in ipairs(GROUP_ORDER) do
+		local group_result = group_results[group_key]
+		if group_result then
+			group_result.listed_kept = kept_listed_counts[group_key]
+			group_result.modifier_multiplier = group_modifier_multipliers[group_key]
+		end
+	end
+	local trim_result = {
+		trader_id = stock_snapshot.trader_id,
+		label = label,
+		trader_type = stock_snapshot.trader_type,
+		total = total,
+		removed = removed,
+		empty_count = empty_group_count,
+		boost_multiplier = boost_multiplier,
+		groups = group_results,
+	}
+	for _, after_trim_listener in ipairs(after_trim_listeners) do
+		local listener_succeeded, listener_error = pcall(after_trim_listener, trim_result)
+		if not listener_succeeded then
+			trader_customizer_utils.log_line("! [TraderCustomizer] after-trim listener failed: %s", tostring(listener_error))
+		end
+	end
+	return removed
+end
+
+-- ----------------------------------------------------------------------
+-- Trader helpers (Busy Hands-safe: always re-fetch by id)
+-- ----------------------------------------------------------------------
+-- returns trader_object (live object or nil), reason ("missing" / "not_ready" / "not_trader" / "error" / nil when trader_object is a valid trader), trader_type
+--- Checks that a trader id refers to a live, valid trader.
+---@param id integer Game object id
+---@return game_object|nil trader_object Live object, or nil when missing
+---@return "missing"|"not_ready"|"not_trader"|"error"|nil reason Nil when the object is a valid trader
+---@return integer|nil trader_type Trader type, only when reason is nil
+local function check_trader(id)
+	local trader_object = trader_customizer_utils.get_live_trader(id)
+	if not trader_object then
+		return nil, "missing"
+	end
+	local type_lookup_succeeded, trader_type_or_error = pcall(trader_customizer_utils.get_trader_type, trader_object)
+	if not type_lookup_succeeded then
+		trader_customizer_utils.log_line(
+			"! [TraderCustomizer] get_trader_type failed for id %s: %s",
+			tostring(id),
+			tostring(trader_type_or_error)
+		)
+		return trader_object, "error"
+	end
+	if not VALID_TRADERS[trader_type_or_error] then
+		local npc_storage = db.storage[id]
+		if not (npc_storage and npc_storage.ini and npc_storage.section_logic) then
+			return trader_object, "not_ready" -- logic not set up yet (e.g. right after load); retry at trade open
+		end
+		return trader_object, "not_trader" -- genuinely not a trader (stalker/companion); skip
+	end
+	return trader_object, nil, trader_type_or_error
+end
+
+--- Returns the cached group key of a section, classifying it on a cache miss (public API for other scripts).
+---@param item game_object|nil Live item, needed only when the section is not cached yet
+---@param section string Item section name
+---@return string|false group_key "quest", a group key, or false when ungrouped
+function classify_section(item, section)
+	return trader_customizer_classify.classify(item, section)
+end
+
+--- Checks that a trader id refers to a live, valid trader (public API for other scripts).
+---@param id integer Game object id
+---@return game_object|nil trader_object Live object, or nil when missing
+---@return "missing"|"not_ready"|"not_trader"|"error"|nil reason Nil when the object is a valid trader
+---@return integer|nil trader_type Trader type, only when reason is nil
+function get_valid_trader(id)
+	return check_trader(id)
+end
+
+--- Checks whether a game object is a trader class (stalker or trader, never the actor) without calling alive() or any
+--- inventory-owner method on it. Safe on any game object (public API for other scripts).
+---@param candidate_object game_object Any game object
+---@return boolean can_trade True when the object can be a trader; call get_valid_trader for the full check
+function is_trader_candidate(candidate_object)
+	return trader_customizer_utils.is_trader_class(candidate_object)
+end
+
+--- Returns the merged keep chances of one trader (public API for other scripts).
+---@param trader_object game_object Live trader
+---@param trader_type integer Trader type (see get_valid_trader)
+---@return table<string, number> keep_chances Section -> keep chance (0-100)
+function get_keep_chances(trader_object, trader_type)
+	return build_merged(trader_object, trader_type)
+end
+
+-- internal: used by trader_customizer_hooks
+-- returns stock_snapshot (or nil), trader_object, reason; collection errors are reported as "error"
+--- Validates a trader id and collects its stock snapshot.
+---@param id integer Game object id
+---@return StockSnapshot|nil stock_snapshot Nil when the trader is not usable or collection failed
+---@return game_object|nil trader_object Live object, or nil when missing
+---@return "missing"|"not_ready"|"not_trader"|"error"|nil reason Nil on success
+function snapshot_trader(id)
+	local trader_object, reason, trader_type = check_trader(id)
+	if reason then
+		return nil, trader_object, reason
+	end
+	local collect_succeeded, stock_snapshot = pcall(collect_stock, trader_object, trader_type)
+	if not collect_succeeded then
+		trader_customizer_utils.log_line(
+			"! [TraderCustomizer] collect failed for id %s: %s",
+			tostring(id),
+			tostring(stock_snapshot)
+		)
+		return nil, trader_object, "error"
+	end
+	return stock_snapshot, trader_object, nil
+end
+
+-- internal: used by trader_customizer_hooks
+-- collect + trim immediately (no stability wait); returns succeeded, trader_object, reason
+--- Collects and trims a trader right away, without waiting for the stock to settle.
+---@param id integer Game object id
+---@return boolean succeeded True when the trim ran
+---@return game_object|nil trader_object Live object, or nil when missing
+---@return string|nil reason Failure reason, nil on success
+function trim_now(id)
+	local stock_snapshot, trader_object, reason = snapshot_trader(id)
+	if not stock_snapshot then
+		return false, trader_object, reason or "error"
+	end
+	local succeeded, error_message = pcall(
+		trim_snapshot,
+		stock_snapshot,
+		trader_customizer_utils.trader_label(id, trader_object)
+	)
+	if not succeeded then
+		trader_customizer_utils.log_line("! [TraderCustomizer] trim failed for id %s: %s", tostring(id), tostring(error_message))
+		return false, trader_object, "error"
+	end
+	return true, trader_object, nil
+end
+
+-- ----------------------------------------------------------------------
+-- MCM / engine callbacks
+-- ----------------------------------------------------------------------
+--- Reloads the settings from MCM whenever an option changes.
+---@return nil
+local function on_option_change()
+	local new_settings = load_defaults()
+	if ui_mcm then
+		for setting_key in pairs(new_settings) do
+			local page = GENERAL_KEYS[setting_key] and "tc_general" or "tc_groups"
+			local option_value = ui_mcm.get("traders_of_the_zone/trader_customizer/" .. page .. "/" .. setting_key)
+			if option_value ~= nil then
+				new_settings[setting_key] = option_value
+			end
+		end
+	end
+	settings = new_settings
+end
+
+-- internal: used by trader_customizer_hooks (settings is replaced on every option change, so never cache it)
+--- Returns the current settings table. Read it at use time; a copy goes stale after the next option change.
+---@return TraderCustomizerSettings current_settings The live settings table
+function get_settings()
+	return settings
+end
+
+--- Engine entry point: registers the settings callbacks and installs the restock hook.
+---@return nil
+function on_game_start()
+	RegisterScriptCallback("actor_on_first_update", on_option_change)
+	RegisterScriptCallback("on_option_change", on_option_change)
+	trader_customizer_hooks.install_restock_hook()
+end

@@ -1,0 +1,28 @@
+-- ======================================================================
+-- Ellion's Trader Banking: MCM options. The defaults in this op table are the mod's defaults,
+-- so the mod works without MCM. Strings are in configs/text/eng/ui_mcm_ellion_trader_banking.xml.
+-- ======================================================================
+
+op = {
+	id = "ellion_trader_banking", gr = {
+		{ id = "depletion", sh = true, gr = {
+			{ id = "banner", type = "slide", text = "ui_mcm_ellion_trader_banking_title", size = {512, 50}, spacing = 20 },
+			{ id = "depletion_enabled", type = "check", val = 1, def = true },
+			{ id = "stash_chance_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 5 },
+			{ id = "backpack_chance_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 1 },
+			{ id = "theft_budget_kg", type = "track", val = 2, min = 1, max = 400, step = 1, def = 50 },
+			{ id = "heavy_item_chance_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 50 },
+			{ id = "heavy_item_min_chance_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 5 },
+			{ id = "workshop_safe", type = "check", val = 1, def = true },
+			{ id = "placeable_safe", type = "check", val = 1, def = false },
+			{ id = "debug_logging", type = "check", val = 1, def = false },
+		}},
+	}
+}
+
+--- MCM engine callback: returns the options table that describes the menu, nested under the shared Traders of the Zone menu.
+---@return table options_table The global op table (menu ellion_trader_banking)
+---@return string collection_id MCM collection the menu is grouped under
+function on_mcm_load()
+	return op, "traders_of_the_zone"
+end

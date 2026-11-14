@@ -1,0 +1,44 @@
+-- ======================================================================
+-- Ellion's ShorterRestocks: MCM options. The defaults in this op table are the mod's defaults,
+-- so the mod works without MCM. Strings are in configs/text/eng/ui_mcm_shorter_restocks.xml.
+-- ======================================================================
+
+op = {
+	id = "shorter_restocks", gr = {
+		{ id = "sr_general", sh = true, gr = {
+			{ id = "banner", type = "slide", text = "ui_mcm_shorter_restocks_title", size = {512, 50}, spacing = 20 },
+			{ id = "enable", type = "check", val = 1, def = true },
+			{ id = "mode", type = "list", val = 2, def = "countdown", content = {
+				{ "scheduled" },
+				{ "countdown" },
+			}},
+			{ id = "delivery_hour_1", type = "track", val = 2, min = -1, max = 23, step = 1, def = 8 },
+			{ id = "delivery_hour_2", type = "track", val = 2, min = -1, max = 23, step = 1, def = 20 },
+			{ id = "delivery_hour_3", type = "track", val = 2, min = -1, max = 23, step = 1, def = -1 },
+			{ id = "delivery_hour_4", type = "track", val = 2, min = -1, max = 23, step = 1, def = -1 },
+			{ id = "scheduled_min_gap_hours", type = "track", val = 2, min = 0, max = 24, step = 1, def = 1 },
+			{ id = "countdown_hours", type = "track", val = 2, min = 1, max = 72, step = 1, def = 24 },
+			{ id = "countdown_deviation_hours", type = "track", val = 2, min = 0, max = 12, step = 1, def = 12 },
+			{ id = "use_regions", type = "check", val = 1, def = true },
+			{ id = "south_min_hours", type = "track", val = 2, min = 1, max = 72, step = 1, def = 24 },
+			{ id = "south_max_hours", type = "track", val = 2, min = 1, max = 72, step = 1, def = 36 },
+			{ id = "central_min_hours", type = "track", val = 2, min = 1, max = 72, step = 1, def = 30 },
+			{ id = "central_max_hours", type = "track", val = 2, min = 1, max = 72, step = 1, def = 42 },
+			{ id = "north_min_hours", type = "track", val = 2, min = 1, max = 72, step = 1, def = 30 },
+			{ id = "north_max_hours", type = "track", val = 2, min = 1, max = 72, step = 1, def = 42 },
+			{ id = "unknown_region", type = "list", val = 2, def = "central", content = {
+				{ "south" },
+				{ "central" },
+				{ "north" },
+			}},
+			{ id = "debug_mode", type = "check", val = 1, def = false },
+		}},
+	}
+}
+
+--- MCM engine callback: returns the options table that describes the menu, nested under the shared collection.
+---@return table options_table The global op table (page sr_general)
+---@return string collection_id MCM collection that groups the Traders of the Zone menus
+function on_mcm_load()
+	return op, "traders_of_the_zone"
+end

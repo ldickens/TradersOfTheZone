@@ -1,0 +1,397 @@
+-- ======================================================================
+-- Ellion's TraderCustomizer: stateless helpers (MCM defaults, logging, math, trader type and
+-- community lookups, trim modifier math, resupply time copies).
+-- Part of Ellion's TraderCustomizer. Depends only on engine and vanilla globals and never
+-- requires another trader_customizer_* script, so every other script can load it first.
+-- ======================================================================
+
+-- Trader types (plain fields, read by trader_customizer through trader_customizer_utils.*)
+COMPANION, MECHANIC, BARMAN, MEDIC, SUPPLIER = 0, 1, 2, 3, 4
+
+--- Recursively copies every option default found in an MCM group list into defaults_table.
+---@param option_groups table[] MCM "gr" list (nested groups are walked too)
+---@param defaults_table table<string, boolean|number> Table that receives id -> default
+---@return nil
+function walk_defaults(option_groups, defaults_table)
+	for _, option in ipairs(option_groups) do
+		if option.gr then
+			walk_defaults(option.gr, defaults_table)
+		end
+		if option.def ~= nil then
+			defaults_table[option.id] = option.def
+		end
+	end
+end
+
+--- Finds one page of the main mod's MCM op table by id.
+---@param page_id string MCM page id
+---@return table|nil page The MCM page table, or nil when missing
+function find_mcm_page(page_id)
+	local mcm_module = trader_customizer_mcm
+	if not (mcm_module and mcm_module.op and mcm_module.op.gr) then
+		return nil
+	end
+	for _, page in ipairs(mcm_module.op.gr) do
+		if page.id == page_id then
+			return page
+		end
+	end
+	return nil
+end
+
+--- Formats a log message ourselves and prints it. The message is fully formatted here and
+--- handed to printf with no format args, because printf implementations differ (vanilla
+--- substitutes only %s, modpacks may override it to print the raw string).
+--- If formatting fails, prints the raw format string followed by the args.
+---@param format_string string printf-style format string
+---@param ... any Values for the format string
+---@return nil
+function log_line(format_string, ...)
+	local format_succeeded, message = pcall(string.format, format_string, ...)
+	if not format_succeeded then
+		local message_parts = { tostring(format_string) }
+		local argument_values = { ... }
+		for argument_index = 1, select("#", ...) do
+			message_parts[#message_parts + 1] = tostring(argument_values[argument_index])
+		end
+		message = table.concat(message_parts, " ")
+	end
+	printf(message)
+end
+
+--- Plays the PDA alert sound for a trader message when enabled is not false. Never errors.
+---@param enabled boolean|nil False disables the sound
+---@param module_tag string Short label for error log ("events" or "alife")
+---@return nil
+function play_news_sound(enabled, module_tag)
+	if enabled == false then
+		return
+	end
+	local sound_played, error_message = pcall(function()
+		xr_sound.set_sound_play(db.actor:id(), "pda_tips")
+	end)
+	if not sound_played then
+		log_line("~ [TraderCustomizer] %s: news sound failed: %s", module_tag, tostring(error_message))
+	end
+end
+
+--- Clamps a number to the range [0, 1].
+---@param value number
+---@return number clamped Value limited to [0, 1]
+function clamp01(value)
+	if value < 0 then
+		return 0
+	end
+	if value > 1 then
+		return 1
+	end
+	return value
+end
+
+-- floor(x) plus a random fraction: rounds up with probability equal to the fraction
+--- Probabilistically rounds a number to an integer.
+---@param expected_value number
+---@return integer rounded floor(expected_value) plus 1 with probability equal to the fraction
+function prob_round(expected_value)
+	return math.floor(expected_value + math.random())
+end
+
+-- Optional Mags mod: rawget on _G reads the script namespaces without going through the
+-- _G metatable, so a missing mod is just nil and never raises an error.
+--- Checks whether the optional Mags mod is loaded.
+---@return boolean active True when both magazines and magazine_binder exist
+function mags_active()
+	return rawget(_G, "magazines") and rawget(_G, "magazine_binder") or false
+end
+
+--- Checks whether a string starts with the given prefix.
+---@param text string Text to check
+---@param prefix string Prefix to look for (plain text)
+---@return boolean has_prefix True when text starts with prefix
+function has_prefix(text, prefix)
+	return text:sub(1, #prefix) == prefix
+end
+
+--- Checks whether a string ends with the given suffix.
+---@param text string Text to check
+---@param suffix string Suffix to look for (plain text)
+---@return boolean has_suffix True when text ends with suffix
+function has_suffix(text, suffix)
+	return suffix == "" or text:sub(-#suffix) == suffix
+end
+
+--- Removes a suffix from a string when it ends with it, otherwise returns the string unchanged.
+---@param text string Text to strip
+---@param suffix string Suffix to remove (plain text)
+---@return string stripped_text Text without the suffix, or the original text
+function strip_suffix(text, suffix)
+	if has_suffix(text, suffix) then
+		return text:sub(1, #text - #suffix)
+	end
+	return text
+end
+
+-- ----------------------------------------------------------------------
+-- Trader helpers (vanilla calls only; every call is nil-guarded)
+-- ----------------------------------------------------------------------
+--- True when a game object can be a trader (stalker or trader class, never the actor). Safe on any object.
+---@param candidate_object game_object
+---@return boolean can_trade
+function is_trader_class(candidate_object)
+	local class_id = candidate_object:clsid()
+	if not (IsStalker(nil, class_id) or IsTrader(nil, class_id)) then
+		return false
+	end
+	return not (db.actor and candidate_object:id() == db.actor:id())
+end
+
+-- NPCs whose community is wrong in the engine (sid/forester furniture)
+local FURNITURE = {
+	esc_m_trader = true,
+	red_m_lesnik = true,
+}
+local BLACKLISTED_COMMS = {
+	trader = true,
+	monster = true,
+}
+
+-- real faction of an npc (HarukaSai's logic): furniture -> "stalker", else its community,
+-- else its squad's community. Returns default when nothing usable is found.
+--- Resolves the real faction of an npc.
+---@param npc game_object|nil
+---@param default_community string|nil Returned when no usable community is found
+---@return string|nil community Real community, or default_community
+function get_real_community(npc, default_community)
+	if not npc then
+		return default_community
+	end
+	if FURNITURE[npc:name()] then
+		return "stalker"
+	end
+	local community = character_community(npc)
+	if community and not BLACKLISTED_COMMS[community] then
+		return community
+	end
+	local squad = get_object_squad(npc)
+	local squad_community = squad and squad:get_squad_community()
+	if squad_community and not BLACKLISTED_COMMS[squad_community] then
+		return squad_community
+	end
+	return default_community
+end
+
+-- trader type as a number (COMPANION..SUPPLIER), or -1 when the npc is not ready / not a trader
+--- Works out the trader type of an npc.
+---@param npc game_object|nil
+---@return integer trader_type COMPANION (0), MECHANIC (1), BARMAN (2), MEDIC (3), SUPPLIER (4), or -1 when not ready / not a trader
+function get_trader_type(npc)
+	if not npc then
+		return -1
+	end
+	local npc_storage = db.storage[npc:id()]
+	if not npc_storage then
+		return -1
+	end
+	local is_trader = false
+	if npc:character_community() == "trader" or npc:clsid() == clsid.script_trader or npc:clsid() == clsid.trader then
+		is_trader = true
+	end
+	local section_name = npc:section()
+	if section_name and string.find(section_name, "trader") then
+		is_trader = true
+	end
+	local logic_ini = npc_storage.ini
+	local section_logic_name = npc_storage.section_logic
+	if not section_logic_name and not is_trader then
+		return -1
+	end
+	-- section_logic_name is nil for a trader that is not set up yet; r_string_ex needs a section
+	local trade_logic = logic_ini and section_logic_name and logic_ini:r_string_ex(section_logic_name, "trade")
+	if not trade_logic then
+		return -1
+	end
+	if string.find(trade_logic, "companion") then
+		return COMPANION
+	elseif string.find(trade_logic, "trade_generic_mechanic") then
+		return MECHANIC
+	elseif string.find(trade_logic, "trade_generic_barman") then
+		return BARMAN
+	elseif string.find(trade_logic, "trade_generic_medic") then
+		return MEDIC
+	end
+	return SUPPLIER
+end
+
+---@class TraderCustomizerTrimContext
+---@field trader_id number Game object id of the trader
+---@field label string Trader label used in log lines
+---@field trader_type string|nil Trader type name, nil when unnamed
+---@field total number Total number of items in the trader inventory before the trim
+---@field groups table<string, {distinct:number, copies:number}> Unlisted pool counts before the trim, only for groups present in the pool
+
+-- ----------------------------------------------------------------------
+-- Trim modifier helpers (extension API, see before_trim_modifiers above)
+-- ----------------------------------------------------------------------
+--- Builds the TraderCustomizerTrimContext passed to before_trim_modifiers.
+---@param stock_snapshot StockSnapshot Snapshot from collect_stock (pool is read only)
+---@param label string Trader label used in log lines
+---@return TraderCustomizerTrimContext trim_context Ids and counts only
+function build_trim_context(stock_snapshot, label)
+	local group_counts = {}
+	for group_key, group_pool in pairs(stock_snapshot.pool) do
+		if next(group_pool) ~= nil then
+			local distinct_count, copy_count = 0, 0
+			for _, section_ids in pairs(group_pool) do
+				distinct_count = distinct_count + 1
+				copy_count = copy_count + #section_ids
+			end
+			group_counts[group_key] = { distinct = distinct_count, copies = copy_count }
+		end
+	end
+	return {
+		trader_id = stock_snapshot.trader_id,
+		label = label,
+		trader_type = stock_snapshot.trader_type,
+		total = stock_snapshot.total,
+		groups = group_counts,
+	}
+end
+
+--- Multiplies together every modifier's global and per-group multiplier for one group.
+---@param trim_modifiers TraderCustomizerTrimModifier[] Table returns from run_trim_modifiers
+---@param group_key string Group key from GROUP_ORDER
+---@return number modifier_multiplier Product for the group, never negative (1 when no modifiers)
+function modifier_multiplier_for(trim_modifiers, group_key)
+	local modifier_multiplier = 1
+	for _, trim_modifier in ipairs(trim_modifiers) do
+		local group_value = type(trim_modifier.groups) == "table" and trim_modifier.groups[group_key]
+		local group_factor = type(group_value) == "number" and math.max(0, group_value) or 1
+		local global_factor = type(trim_modifier.global) == "number" and math.max(0, trim_modifier.global) or 1
+		modifier_multiplier = modifier_multiplier * global_factor * group_factor
+	end
+	return modifier_multiplier
+end
+
+-- ----------------------------------------------------------------------
+-- Trader helpers (Busy Hands-safe: always re-fetch by id)
+-- ----------------------------------------------------------------------
+--- Re-fetches a trader by id and returns it only when it is a trader class and alive.
+--- The class check runs first: alive() and the inventory-owner calls are never made on physics objects, zones, monsters.
+---@param id integer|nil Game object id
+---@return game_object|nil trader_object Live trader object, or nil when missing, not a trader class or dead
+function get_live_trader(id)
+	if not id then
+		return nil
+	end
+	local trader_object = level.object_by_id(id)
+	if trader_object and is_trader_class(trader_object) and trader_object:alive() then
+		return trader_object
+	end
+	return nil
+end
+
+-- label for log lines; only call methods on trader_object when it is the live object from get_live_trader
+--- Builds the "section [id]" label used in log lines.
+---@param id integer Game object id
+---@param trader_object game_object|nil Live object; when nil the label uses the id only
+---@return string label
+function trader_label(id, trader_object)
+	if trader_object then
+		return string.format("%s [%s]", tostring(trader_object:section()), tostring(id))
+	end
+	return "id " .. tostring(id)
+end
+
+--- Converts a resupply profile table to a game CTime.
+---@param profile_time ResupplyTime|nil Profile table {Y,M,D,h,m,s,ms}
+---@return userdata|nil game_time CTime, or nil when profile_time is nil
+function t2c(profile_time)
+	if not profile_time then
+		return nil
+	end
+	local game_time = game.CTime()
+	game_time:set(
+		profile_time.Y,
+		profile_time.M,
+		profile_time.D,
+		profile_time.h,
+		profile_time.m,
+		profile_time.s,
+		profile_time.ms
+	)
+	return game_time
+end
+
+--- Converts a game CTime to a plain profile table that is safe to save.
+---@param game_time userdata|nil CTime
+---@return ResupplyTime|nil time_table Plain table {Y,M,D,h,m,s,ms}, or nil when game_time is nil
+function c2t(game_time)
+	if not game_time then
+		return nil
+	end
+	local year, month, day, hour, minute, second, millisecond = game_time:get()
+	return { Y = year, M = month, D = day, h = hour, m = minute, s = second, ms = millisecond }
+end
+
+-- Field names of a ResupplyTime table, in the order they are copied
+local RESUPPLY_TIME_FIELDS = { "Y", "M", "D", "h", "m", "s", "ms" }
+
+--- Copies a resupply time field by field into a new table, only when all seven fields are numbers.
+---@param profile_value any Value read from the trade profile
+---@return ResupplyTime|nil resupply_copy Plain copy, or nil when the value is not a complete resupply time
+function copy_resupply_time(profile_value)
+	if type(profile_value) ~= "table" then
+		return nil
+	end
+	local copied_time = {}
+	for _, field_name in ipairs(RESUPPLY_TIME_FIELDS) do
+		local field_value = profile_value[field_name]
+		if type(field_value) ~= "number" then
+			return nil
+		end
+		copied_time[field_name] = field_value
+	end
+	return copied_time
+end
+
+-- ----------------------------------------------------------------------
+-- Optional Ellion's ShorterRestocks integration
+-- ----------------------------------------------------------------------
+
+--- Returns the ShorterRestocks module when it is loaded and active, otherwise nil. Looked up at call time (rawget on _G,
+--- never at file load), so a missing mod is just nil. is_active is called through pcall, so an error counts as not active.
+---@return table|nil shorter_restocks_module The shorter_restocks script namespace, or nil when absent or inactive
+function get_shorter_restocks()
+	local shorter_restocks_module = rawget(_G, "shorter_restocks")
+	if type(shorter_restocks_module) ~= "table" or type(shorter_restocks_module.is_active) ~= "function" then
+		return nil
+	end
+	local call_succeeded, is_active_value = pcall(shorter_restocks_module.is_active)
+	if call_succeeded and is_active_value then
+		return shorter_restocks_module
+	end
+	return nil
+end
+
+-- ----------------------------------------------------------------------
+-- Optional DXML integration
+-- ----------------------------------------------------------------------
+
+local dxml_detected_cache = false
+
+--- Returns true when DXML is installed: dxml_core is already loaded, or its script file exists. Caches a positive result.
+---@return boolean dxml_installed True when DXML is present
+function is_dxml_installed()
+	if dxml_detected_cache then
+		return true
+	end
+	local call_succeeded, file_found = pcall(function()
+		return getFS():exist("$game_scripts$", "dxml_core.script")
+	end)
+	if rawget(_G, "dxml_core") ~= nil or (call_succeeded and file_found ~= nil and file_found ~= false) then
+		dxml_detected_cache = true
+		return true
+	end
+	return false
+end
+

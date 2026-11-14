@@ -1,0 +1,122 @@
+-- ======================================================================
+-- Ellion's ShorterRestocks: schedule maths (gap roll, delivery slots, next restock target,
+-- restock window). Part of Ellion's ShorterRestocks.
+-- Reads settings through shorter_restocks.get_settings() and the region and time helpers through
+-- shorter_restocks_regions and shorter_restocks_utils, at call time.
+-- Credits: the restock window follows Demonized's Trader Destockifier (see README Credits).
+-- ======================================================================
+
+local DEFAULT_RESTOCK_HOURS = 24
+local MIN_COUNTDOWN_GAP_HOURS = 1
+
+-- Setting keys of the four delivery slots (-1 = disabled)
+local DELIVERY_SLOT_KEYS = { "delivery_hour_1", "delivery_hour_2", "delivery_hour_3", "delivery_hour_4" }
+
+-- True once the no-slot warning has been printed (one warning per session)
+local warned_no_slots = false
+
+--- Reads a region's gap range in hours, swapping the two values when max is below min.
+---@param trader_region string "south", "central" or "north"
+---@return number min_hours Shortest gap in hours
+---@return number max_hours Longest gap in hours
+local function read_region_gap_range(trader_region)
+	local settings = shorter_restocks.get_settings()
+	local setting_keys = shorter_restocks_utils.REGION_SETTING_KEYS[trader_region]
+	local min_hours = settings[setting_keys.min]
+	local max_hours = settings[setting_keys.max]
+	if max_hours < min_hours then
+		min_hours, max_hours = max_hours, min_hours
+	end
+	return min_hours, max_hours
+end
+
+--- Rolls the gap between a restock and its target, in whole milliseconds.
+---@param trader_region string Region of the trader
+---@param use_schedule boolean True when the delivery slots are used (scheduled mode with at least one slot)
+---@return integer gap_milliseconds Rolled gap
+local function roll_gap_milliseconds(trader_region, use_schedule)
+	local settings = shorter_restocks.get_settings()
+	local gap_hours
+	if settings.use_regions then
+		local min_hours, max_hours = read_region_gap_range(trader_region)
+		gap_hours = min_hours + math.random() * (max_hours - min_hours)
+	elseif use_schedule then
+		gap_hours = settings.scheduled_min_gap_hours
+	else
+		local deviation_hours = settings.countdown_deviation_hours
+		gap_hours = settings.countdown_hours + (math.random() * 2 - 1) * deviation_hours
+		if gap_hours < MIN_COUNTDOWN_GAP_HOURS then
+			gap_hours = MIN_COUNTDOWN_GAP_HOURS
+		end
+	end
+	return math.floor(gap_hours * shorter_restocks_utils.MS_PER_HOUR + 0.5)
+end
+
+--- Returns the enabled delivery slot hours in ascending order. Disabled (-1) and out-of-range values are dropped.
+---@return integer[] slot_hours Sorted hours 0-23, empty when no slot is enabled
+local function get_delivery_slot_hours()
+	local settings = shorter_restocks.get_settings()
+	local slot_hours = {}
+	local seen_hours = {}
+	for _, slot_key in ipairs(DELIVERY_SLOT_KEYS) do
+		local slot_hour = settings[slot_key]
+		if type(slot_hour) == "number" and slot_hour >= 0 and slot_hour <= 23 and not seen_hours[slot_hour] then
+			seen_hours[slot_hour] = true
+			slot_hours[#slot_hours + 1] = slot_hour
+		end
+	end
+	table.sort(slot_hours)
+	return slot_hours
+end
+
+--- Returns the first delivery slot (hh:00:00.000) at or after a time.
+---@param earliest_milliseconds integer Earliest allowed time in milliseconds since the epoch
+---@param slot_hours integer[] Sorted, non-empty list of slot hours
+---@return integer slot_milliseconds Time of the chosen slot in milliseconds since the epoch
+local function next_slot_milliseconds(earliest_milliseconds, slot_hours)
+	local day_start_milliseconds = math.floor(earliest_milliseconds / shorter_restocks_utils.MS_PER_DAY) * shorter_restocks_utils.MS_PER_DAY
+	while true do
+		for _, slot_hour in ipairs(slot_hours) do
+			local slot_milliseconds = day_start_milliseconds + slot_hour * shorter_restocks_utils.MS_PER_HOUR
+			if slot_milliseconds >= earliest_milliseconds then
+				return slot_milliseconds
+			end
+		end
+		day_start_milliseconds = day_start_milliseconds + shorter_restocks_utils.MS_PER_DAY
+	end
+end
+
+-- internal: used by shorter_restocks_hooks
+--- Computes the next restock target of a trader from its last restock.
+--- Scheduled mode uses the first delivery slot at or after last restock + gap; countdown mode uses last restock + gap.
+---@param trader_id integer Game object id of the trader
+---@param last_restock GameTimeTable Actual time of the last restock
+---@return GameTimeTable next_restock Target time of the next restock
+---@return number interval_seconds Rolled gap in seconds
+---@return string trader_region Region the gap was taken from
+function compute_next_restock(trader_id, last_restock)
+	local settings = shorter_restocks.get_settings()
+	local trader_region = shorter_restocks_regions.resolve_trader_region(trader_id)
+	local slot_hours = get_delivery_slot_hours()
+	local wants_schedule = settings.mode ~= "countdown"
+	local use_schedule = wants_schedule and #slot_hours > 0
+	if wants_schedule and #slot_hours == 0 and not warned_no_slots then
+		warned_no_slots = true
+		shorter_restocks_utils.log_line("~ [ShorterRestocks] scheduled mode has no enabled delivery hour; using countdown timing")
+	end
+	local gap_milliseconds = roll_gap_milliseconds(trader_region, use_schedule)
+	local earliest_milliseconds = shorter_restocks_utils.game_time_to_milliseconds(last_restock) + gap_milliseconds
+	local next_milliseconds = earliest_milliseconds
+	if use_schedule then
+		next_milliseconds = next_slot_milliseconds(earliest_milliseconds, slot_hours)
+	end
+	return shorter_restocks_utils.milliseconds_to_game_time(next_milliseconds), gap_milliseconds / shorter_restocks_utils.MS_PER_SECOND, trader_region
+end
+
+-- internal: used by shorter_restocks_hooks
+--- Reads the restock window of the game (eco factor, hours) in whole milliseconds.
+---@return integer window_milliseconds Restock window in milliseconds
+function restock_window_milliseconds()
+	local restock_hours = game_difficulties.get_eco_factor("restock") or DEFAULT_RESTOCK_HOURS
+	return math.floor(restock_hours * shorter_restocks_utils.MS_PER_HOUR + 0.5)
+end

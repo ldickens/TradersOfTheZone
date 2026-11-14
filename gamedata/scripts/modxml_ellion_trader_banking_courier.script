@@ -1,0 +1,110 @@
+-- ======================================================================
+-- Ellion's Trader Banking (DXML part, courier): adds the courier offer dialogue to the bank traders.
+-- Needs DXML (dxml_core). Without DXML no dialogue is attached.
+-- The preconditions and the action are in ellion_trader_banking_courier.script. The dialogue is shown at any bank trader of an offered faction.
+-- ======================================================================
+
+local DIALOGS_XML_FILE_NAME = [[gameplay\dialogs.xml]]
+
+-- The courier offer dialogue. The actor asks what the offer is, the NPC explains, and the actor accepts. The accept unlocks the faction.
+local COURIER_DIALOG_ID = "ellion_trader_banking_courier_offer"
+local COURIER_DIALOG_XML = [[
+<dialog id="ellion_trader_banking_courier_offer">
+	<precondition>ellion_trader_banking_courier.can_offer_dialog</precondition>
+	<phrase_list>
+		<phrase id="0">
+			<text>st_ellion_courier_dialog_actor</text>
+			<next>1</next>
+		</phrase>
+		<phrase id="1">
+			<text>st_ellion_courier_dialog_npc</text>
+			<next>2</next>
+		</phrase>
+		<phrase id="2">
+			<text>st_ellion_courier_dialog_actor_accept</text>
+			<action>ellion_trader_banking_courier.unlock_courier</action>
+			<action>dialogs.break_dialog</action>
+		</phrase>
+	</phrase_list>
+</dialog>
+]]
+
+--- Inserts the courier dialogue into gameplay\dialogs.xml when that file is loaded.
+---@param xml_file_name string Name of the XML file that was read
+---@param xml_obj userdata XML object of the file, which the dialogue is inserted into
+---@return nil
+local function insert_courier_dialog_into_xml(xml_file_name, xml_obj)
+	if xml_file_name == DIALOGS_XML_FILE_NAME then
+		xml_obj:insertFromXMLString(COURIER_DIALOG_XML)
+	end
+end
+
+--- DXML entry point: called by dxml_core while it gathers modxml_ scripts. Registers the xml callback.
+---@return nil
+function on_xml_read()
+	RegisterScriptCallback("on_xml_read", insert_courier_dialog_into_xml)
+end
+
+-- Ported from Ellion's TraderRequests.
+local dxml_installed_cache = false
+
+--- Probes the script system for dxml_core.script. Runs inside pcall.
+---@return any file_found Result of getFS():exist, nil or false when the file is missing
+local function read_dxml_script_exists()
+	return getFS():exist("$game_scripts$", "dxml_core.script")
+end
+
+--- Returns true when DXML is installed: dxml_core is loaded or its script file exists. Caches a positive result.
+---@return boolean is_installed True when DXML is present
+local function is_dxml_installed()
+	if dxml_installed_cache then
+		return true
+	end
+	local call_succeeded, file_found = pcall(read_dxml_script_exists)
+	if rawget(_G, "dxml_core") ~= nil or (call_succeeded and file_found ~= nil and file_found ~= false) then
+		dxml_installed_cache = true
+		return true
+	end
+	return false
+end
+
+--- Adds the courier dialogue to a character's dialogue list when the character is a bank trader. The precondition decides whether it is shown.
+---@param character_id string specific_character id of the character being talked to
+---@param dialog_list userdata Dialogue list of the character being talked to
+---@return nil
+local function add_courier_dialog_to_list(character_id, dialog_list)
+	if not ellion_trader_banking.bank_traders[character_id] then
+		return
+	end
+	if not dialog_list:has(COURIER_DIALOG_ID) then
+		dialog_list:add(COURIER_DIALOG_ID)
+	end
+end
+
+--- Runs add_courier_dialog_to_list inside pcall so an error in this mod never breaks dialogue list building for other mods.
+---@param character_id string specific_character id of the character being talked to
+---@param dialog_list userdata Dialogue list of the character being talked to
+---@return nil
+local function add_courier_dialog_to_list_protected(character_id, dialog_list)
+	local call_succeeded, error_message = pcall(add_courier_dialog_to_list, character_id, dialog_list)
+	if not call_succeeded then
+		printf("! [TraderBanking] courier dialog list callback failed: " .. tostring(error_message))
+	end
+end
+
+-- Set once the dialog list callback is registered, so repeated on_game_start calls do not register it again.
+local dialog_list_callback_installed = false
+
+--- Engine entry point: registers the dialog list callback once, only when DXML is present.
+---@return nil
+function on_game_start()
+	if dialog_list_callback_installed then
+		return
+	end
+	if not is_dxml_installed() then
+		printf("~ [TraderBanking] DXML not installed, courier dialogue not attached")
+		return
+	end
+	RegisterScriptCallback("on_specific_character_dialog_list", add_courier_dialog_to_list_protected)
+	dialog_list_callback_installed = true
+end

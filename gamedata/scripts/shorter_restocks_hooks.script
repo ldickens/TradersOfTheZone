@@ -1,0 +1,248 @@
+-- ======================================================================
+-- Ellion's ShorterRestocks: engine hook layer. Owns the per-trader schedule records, the
+-- trade_manager.update wrapper, the sync of each trader's resupply_time, and save/load of the records.
+-- Part of Ellion's ShorterRestocks. Installed by shorter_restocks.script on_game_start.
+-- ======================================================================
+
+---@class ShorterRestocksRecord
+---@field last_restock GameTimeTable Actual time of the last restock
+---@field next_restock GameTimeTable Target time of the next restock
+---@field interval_seconds number Rolled gap in seconds used for the current schedule
+---@field written_time GameTimeTable|nil Resupply time this mod last wrote into the trade profile (nil after an MCM change)
+
+-- Per-trader schedule records, keyed by trader game object id
+local records = {}
+
+local restock_hook_installed = false
+
+-- ----------------------------------------------------------------------
+-- Sync: keeps one trader's record and resupply_time in step with the game
+-- ----------------------------------------------------------------------
+
+--- Body of sync_trader (run under pcall). Detects a vanilla restock, schedules the next target and writes the resupply time.
+---@param trader_id integer Game object id of the trader
+---@return ShorterRestocksRecord|nil record The trader's record, or nil when the trader is skipped
+local function sync_trader_body(trader_id)
+	local profile = trade_manager.get_trade_profile(trader_id)
+	if not profile then
+		return nil
+	end
+	local profile_resupply_time = shorter_restocks_utils.copy_game_time_table(profile.resupply_time)
+	if not profile_resupply_time then
+		return nil
+	end
+	if shorter_restocks_regions.is_section_excluded(shorter_restocks_regions.get_trader_section(trader_id)) then
+		return nil
+	end
+
+	local settings = shorter_restocks.get_settings()
+	local current_time = shorter_restocks_utils.read_current_game_time()
+	local record = records[trader_id]
+	local needs_schedule = false
+	if not record then
+		-- first sighting: the profile still holds the vanilla last restock time
+		record = { last_restock = profile_resupply_time, next_restock = nil, interval_seconds = 0, written_time = nil }
+		records[trader_id] = record
+		needs_schedule = true
+	elseif record.written_time ~= nil and not shorter_restocks_utils.game_times_equal(profile_resupply_time, record.written_time) then
+		-- the profile no longer holds what we wrote, so the vanilla update restocked the trader just now
+		record.last_restock = current_time
+		needs_schedule = true
+		if settings.debug_mode then
+			shorter_restocks_utils.log_line("[ShorterRestocks] %s restocked at %s", shorter_restocks_regions.trader_label(trader_id), shorter_restocks_utils.format_game_time_text(current_time))
+		end
+	end
+
+	if needs_schedule or record.next_restock == nil then
+		local next_restock, interval_seconds, trader_region = shorter_restocks_schedule.compute_next_restock(trader_id, record.last_restock)
+		record.next_restock = next_restock
+		record.interval_seconds = interval_seconds
+		if settings.debug_mode then
+			shorter_restocks_utils.log_line(
+				"[ShorterRestocks] %s region %s: last %s, next %s, gap %.2fh",
+				shorter_restocks_regions.trader_label(trader_id),
+				trader_region,
+				shorter_restocks_utils.format_game_time_text(record.last_restock),
+				shorter_restocks_utils.format_game_time_text(record.next_restock),
+				interval_seconds / 3600
+			)
+		end
+	end
+
+	-- vanilla restocks when now - resupply_time >= window, so the written time is the target minus the window
+	local write_time = shorter_restocks_utils.milliseconds_to_game_time(
+		shorter_restocks_utils.game_time_to_milliseconds(record.next_restock) - shorter_restocks_schedule.restock_window_milliseconds()
+	)
+	if not shorter_restocks_utils.game_times_equal(profile.resupply_time, write_time) then
+		profile.resupply_time = shorter_restocks_utils.copy_game_time_table(write_time)
+	end
+	record.written_time = shorter_restocks_utils.copy_game_time_table(write_time)
+	return record
+end
+
+-- internal: used by shorter_restocks.script
+--- Syncs one trader with its trade profile. Idempotent and pcall-safe.
+---@param trader_id integer Game object id of the trader
+---@return ShorterRestocksRecord|nil record The trader's record, or nil when the trader is skipped or the sync failed
+function sync_trader(trader_id)
+	local succeeded, record_or_error = pcall(sync_trader_body, trader_id)
+	if not succeeded then
+		shorter_restocks_utils.log_line("! [ShorterRestocks] sync failed for id %s: %s", tostring(trader_id), tostring(record_or_error))
+		return nil
+	end
+	return record_or_error
+end
+
+-- ----------------------------------------------------------------------
+-- Hook: trade_manager.update wrapper (installed once from on_game_start)
+-- ----------------------------------------------------------------------
+
+--- Reads the game object id of an npc. The caller keeps only the id, never the object.
+---@param npc game_object Trader being updated
+---@return integer trader_id Game object id
+local function read_object_id(npc)
+	return npc:id()
+end
+
+--- Syncs the trader before the original update, when the mod is enabled.
+---@param trader_id integer|nil Trader id read from the npc, nil when it could not be read
+---@return nil
+local function sync_before_update(trader_id)
+	local settings = shorter_restocks.get_settings()
+	if trader_id and settings.enable then
+		pcall(sync_trader, trader_id)
+	end
+end
+
+--- Syncs the trader after the original update, when the mod is enabled, and passes the original return values through.
+---@param trader_id integer|nil Trader id read before the original update
+---@param ... any Return values of the original trade_manager.update
+---@return any ... Original return values, unchanged
+local function sync_after_update(trader_id, ...)
+	local settings = shorter_restocks.get_settings()
+	if trader_id and settings.enable then
+		pcall(sync_trader, trader_id)
+	end
+	return ...
+end
+
+-- internal: used by shorter_restocks.script
+--- Wraps trade_manager.update once. Called from on_game_start, never at file load.
+---@return nil
+function install_trade_update_hook()
+	if restock_hook_installed then
+		return
+	end
+	if not (trade_manager and trade_manager.update and trade_manager.get_trade_profile) then
+		shorter_restocks_utils.log_line("! [ShorterRestocks] trade_manager not found; schedule hook disabled")
+		return
+	end
+	local original_update = trade_manager.update
+	--- Wrapper around trade_manager.update: syncs the trader before and after the original, which is called exactly once.
+	---@param npc game_object Trader being updated
+	---@param force_refresh boolean|nil Passed through to the original
+	---@return any ... Original trade_manager.update return values, unchanged
+	trade_manager.update = function(npc, force_refresh)
+		local id_read_succeeded, trader_id = pcall(read_object_id, npc)
+		if not id_read_succeeded then
+			trader_id = nil
+		end
+		sync_before_update(trader_id)
+		return sync_after_update(trader_id, original_update(npc, force_refresh))
+	end
+	restock_hook_installed = true
+end
+
+-- internal: used by shorter_restocks.script
+--- Reports whether the trade_manager.update wrapper is installed.
+---@return boolean installed True once install_trade_update_hook has wrapped trade_manager.update
+function is_hook_installed()
+	return restock_hook_installed
+end
+
+-- ----------------------------------------------------------------------
+-- Save / load: records are saved in the save data as plain tables
+-- ----------------------------------------------------------------------
+
+--- Copies every record into plain tables for the save data.
+---@return table<integer, table> saved_records Trader id -> plain record copy
+local function copy_records_for_save()
+	local saved_records = {}
+	for trader_id, record in pairs(records) do
+		saved_records[trader_id] = {
+			last_restock = shorter_restocks_utils.copy_game_time_table(record.last_restock),
+			next_restock = shorter_restocks_utils.copy_game_time_table(record.next_restock),
+			interval_seconds = record.interval_seconds,
+			written_time = shorter_restocks_utils.copy_game_time_table(record.written_time),
+		}
+	end
+	return saved_records
+end
+
+--- Rebuilds the records from saved plain tables. Malformed entries are dropped.
+---@param saved_records any Value saved under save_data.shorter_restocks
+---@return table<integer, ShorterRestocksRecord> restored_records Trader id -> record
+local function restore_records(saved_records)
+	local restored_records = {}
+	if type(saved_records) ~= "table" then
+		return restored_records
+	end
+	for trader_id, saved_record in pairs(saved_records) do
+		if type(trader_id) == "number" and type(saved_record) == "table" then
+			local last_restock = shorter_restocks_utils.copy_game_time_table(saved_record.last_restock)
+			local next_restock = shorter_restocks_utils.copy_game_time_table(saved_record.next_restock)
+			if last_restock and next_restock then
+				restored_records[trader_id] = {
+					last_restock = last_restock,
+					next_restock = next_restock,
+					interval_seconds = type(saved_record.interval_seconds) == "number" and saved_record.interval_seconds or 0,
+					written_time = shorter_restocks_utils.copy_game_time_table(saved_record.written_time),
+				}
+			end
+		end
+	end
+	return restored_records
+end
+
+-- internal: used by shorter_restocks.script
+--- Saves the schedule records into the save data.
+---@param save_data table Save data table (m_data)
+---@return nil
+function on_save_state(save_data)
+	save_data.shorter_restocks = copy_records_for_save()
+end
+
+-- internal: used by shorter_restocks.script
+--- Restores the schedule records from the save data.
+---@param save_data table Save data table (m_data)
+---@return nil
+function on_load_state(save_data)
+	records = restore_records(save_data.shorter_restocks)
+end
+
+-- ----------------------------------------------------------------------
+-- MCM re-roll: called from shorter_restocks.script on_option_change
+-- ----------------------------------------------------------------------
+
+--- Recomputes one record's next target from its last restock and clears its written time, so the next sync rewrites it.
+---@param trader_id integer Game object id of the trader
+---@param record ShorterRestocksRecord Record to re-roll
+---@return nil
+local function reroll_record(trader_id, record)
+	local next_restock, interval_seconds = shorter_restocks_schedule.compute_next_restock(trader_id, record.last_restock)
+	record.next_restock = next_restock
+	record.interval_seconds = interval_seconds
+	record.written_time = nil
+end
+
+-- internal: used by shorter_restocks.script
+--- Re-rolls every record from its last restock. Each record is re-rolled under pcall, so one failure does not stop the rest.
+---@return nil
+function reroll_all_records()
+	for trader_id, record in pairs(records) do
+		local reroll_succeeded, reroll_error = pcall(reroll_record, trader_id, record)
+		if not reroll_succeeded then
+			shorter_restocks_utils.log_line("! [ShorterRestocks] re-roll failed for id %s: %s", tostring(trader_id), tostring(reroll_error))
+		end
+	end
+end

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="windows-1251"?>
+
+<string_table>
+
+	<string id="st_trader_customizer_events_shipment">
+		<text>A fresh shipment just arrived: %s are well stocked.</text>
+	</string>
+
+	<string id="st_trader_customizer_events_grp_guns">
+		<text>two-handed weapons</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_handguns">
+		<text>pistols</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_knives">
+		<text>knives</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_attachments">
+		<text>weapon attachments</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_explosives">
+		<text>explosives</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_ammo_basic">
+		<text>basic ammo</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_ammo_ap">
+		<text>AP ammo</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_ammo_special">
+		<text>special ammo</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_outfits">
+		<text>outfits</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_helmets">
+		<text>helmets</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_backpacks">
+		<text>backpacks</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_belt">
+		<text>belt attachments</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_food">
+		<text>food and drinks</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_medical">
+		<text>medical supplies</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_repair">
+		<text>repair items</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_mags">
+		<text>magazines</text>
+	</string>
+
+</string_table>

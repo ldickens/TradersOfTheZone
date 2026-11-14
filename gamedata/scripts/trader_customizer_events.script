@@ -1,0 +1,624 @@
+-- ======================================================================
+-- TraderCustomizer events: shipments and post-storm shortage for TraderCustomizer.
+-- Two features on top of the TraderCustomizer extension API:
+--   1. Shipments: a restock may boost one random category (PDA news).
+--   2. Shortage: the first restock after an emission or psi storm is lean.
+-- A shipment can also be pre-rolled by trader_customizer_alife (trader contacts), see reserve_shipment.
+-- Settings come from trader_customizer_mcm.script (MCM page tc_events), with defaults read
+-- from its op table. enable and debug_mode come from the main page tc_general.
+-- When the main mod's enable is off, the events do nothing.
+-- ======================================================================
+
+local SHIPMENT_NEWS_ICON_FALLBACK = "ui_iconsTotal_grouping"
+local NEWS_DELAY_MS = 0
+local NEWS_DISPLAY_MS = 8000
+local SECONDS_PER_HOUR = 3600
+local SHIPMENT_TRANSLATION_ID = "st_trader_customizer_events_shipment"
+local CATEGORY_TRANSLATION_PREFIX = "st_trader_customizer_events_grp_"
+local SURGE_MANAGER_NAME = "surge_manager"
+local PSI_STORM_MANAGER_NAME = "psi_storm_manager"
+
+-- MCM options that live on the tc_general page of the main mod (every other option is tc_events)
+local MAIN_GENERAL_KEY_SET = { enable = true, debug_mode = true, news_sound = true }
+
+-- Hooks are installed once per session
+local hooks_installed = false
+
+-- ----------------------------------------------------------------------
+-- Shape documentation (type annotations only)
+-- ----------------------------------------------------------------------
+
+---@class TraderCustomizerEventsSettings
+---@field enable boolean Main mod on/off, read from tc_general (MCM "enable"). Events do nothing when false.
+---@field debug_mode boolean Verbose trace logging, read from tc_general (MCM "debug_mode")
+---@field news_sound boolean PDA alert sound for trader messages, read from tc_general (MCM "news_sound")
+---@field shipments_enable boolean Shipments on/off (MCM "shipments_enable")
+---@field shipment_chance number 0-100, % chance per trader restock (MCM "shipment_chance")
+---@field shipment_boost number 100-500, % multiplier on the boosted category (MCM "shipment_boost")
+---@field shipment_news boolean Send PDA news for shipments (MCM "shipment_news")
+---@field shortage_enable boolean Post-storm shortage on/off (MCM "shortage_enable")
+---@field shortage_percent number 0-100, % multiplier on all categories for the lean restock (MCM "shortage_percent")
+---@field shortage_window_hours number 6-168, hours after a storm in which the lean restock applies (MCM "shortage_window_hours")
+
+---@class TraderCustomizerMissedShipmentRoll
+---@field trader_id integer Trader game object id
+---@field source string "trim" for a normal restock, "reserve" for a pre-rolled restock (reserve_shipment)
+---@field group_key string Picked group key of the shipment
+
+-- ----------------------------------------------------------------------
+-- Settings
+-- ----------------------------------------------------------------------
+
+--- Loads the defaults from the MCM op table (works without MCM too). Events options come from
+--- page tc_events; enable and debug_mode come from page tc_general.
+---@return TraderCustomizerEventsSettings defaults Defaults keyed by option id (empty table without MCM)
+local function load_defaults()
+	local defaults_table = {}
+	local events_page = trader_customizer_utils.find_mcm_page("tc_events")
+	if events_page and events_page.gr then
+		trader_customizer_utils.walk_defaults(events_page.gr, defaults_table)
+	end
+	local general_page = trader_customizer_utils.find_mcm_page("tc_general")
+	if general_page and general_page.gr then
+		local general_defaults_table = {}
+		trader_customizer_utils.walk_defaults(general_page.gr, general_defaults_table)
+		for setting_key in pairs(MAIN_GENERAL_KEY_SET) do
+			defaults_table[setting_key] = general_defaults_table[setting_key]
+		end
+	end
+	return defaults_table
+end
+local settings = load_defaults()
+
+--- Prints a "[TraderCustomizer] events:" debug line, only when debug_mode is on.
+---@param format_string string printf-style format string
+---@param ... any Values for the format string
+---@return nil
+local function trace(format_string, ...)
+	if settings.debug_mode then
+		trader_customizer_utils.log_line("[TraderCustomizer] events: " .. format_string, ...)
+	end
+end
+
+-- ----------------------------------------------------------------------
+-- Storm tracking
+-- ----------------------------------------------------------------------
+
+local storm_state = {
+	storm_running = false,
+	last_storm_end = nil,
+	traders_after_storm = {},
+}
+
+--- Records that a storm ended now and starts a new post-storm restock cycle.
+---@return nil
+local function record_storm_end()
+	storm_state.storm_running = false
+	storm_state.last_storm_end = trader_customizer_utils.c2t(game.get_game_time())
+	storm_state.traders_after_storm = {}
+	trace("storm ended, post-storm restock window starts")
+end
+
+--- Asks a storm manager whether its storm is running. Any error counts as not started.
+---@param manager_name string Global name of the storm manager script
+---@return boolean started True when the manager reports a storm running
+local function storm_manager_started(manager_name)
+	local call_succeeded, started_value = pcall(function()
+		return _G[manager_name].is_started() and true or false
+	end)
+	return call_succeeded and started_value
+end
+
+--- Handles actor_on_interaction. Emission and psi storm start/end signals come from the GAMMA managers.
+---@param interaction_type string Interaction category ("anomalies" for storms)
+---@param _ any Unused callback argument
+---@param interaction_name string|nil Signal name, for example "emission_start"
+---@return nil
+local function on_actor_interaction(interaction_type, _, interaction_name)
+	if interaction_type ~= "anomalies" then
+		return
+	end
+	if interaction_name == "emission_start" or interaction_name == "psi_storm_start" then
+		storm_state.storm_running = true
+	elseif interaction_name == "emission_end" or interaction_name == "psi_storm_end" then
+		-- skipped storms also fire an end signal; only a storm we saw start counts
+		if storm_state.storm_running then
+			record_storm_end()
+		end
+	end
+end
+
+--- Handles on_before_surge. The surge is about to start unless its flags forbid it.
+---@param flags table|nil Surge flags; leave them unchanged
+---@return nil
+local function on_before_surge(flags)
+	local surge_allowed = true
+	if type(flags) == "table" and flags.allow == false then
+		surge_allowed = false
+	end
+	if surge_allowed then
+		storm_state.storm_running = true
+	end
+end
+
+-- ----------------------------------------------------------------------
+-- Trader groups and shipments
+-- ----------------------------------------------------------------------
+--- Returns the display name of a group for news text.
+--- Falls back to the group key when no translation exists.
+--- Public: trader_customizer_events.get_category_display_name can be monkey-patched from a
+--- separate script to change the wording, for example:
+---   trader_customizer_events.get_category_display_name = function(group_key) return "Goods" end
+---@param group_key string Group key, for example "guns" or "food"
+---@return string display_name Translated name, or group_key when missing
+function get_category_display_name(group_key)
+	local translation_key = CATEGORY_TRANSLATION_PREFIX .. group_key
+	local translated_text = game.translate_string(translation_key)
+	if translated_text == nil or translated_text == "" or translated_text == translation_key then
+		return group_key
+	end
+	return translated_text
+end
+
+--- Picks the group that gets the shipment boost: uniformly random among groups with distinct > 0.
+--- Candidates are built in TraderCustomizer's group order, so the choice is deterministic for a given roll.
+--- Ammo groups (ammo_basic, ammo_ap, ammo_special) are candidates like any other group.
+--- Public: trader_customizer_events.pick_shipment_group can be monkey-patched from a separate
+--- script to change how shipments pick groups.
+---@param trim_context TraderCustomizerTrimContext Pre-trim context passed to before_trim_modifiers
+---@return string|nil group_key Picked group key, or nil when no group has items
+function pick_shipment_group(trim_context)
+	local candidate_group_keys = {}
+	local context_groups = trim_context.groups or {}
+	local call_succeeded, group_order = pcall(trader_customizer.get_group_order)
+	for _, group_key in ipairs(call_succeeded and type(group_order) == "table" and group_order or {}) do
+		local group_info = context_groups[group_key]
+		if group_info and group_info.distinct > 0 then
+			candidate_group_keys[#candidate_group_keys + 1] = group_key
+		end
+	end
+	if #candidate_group_keys == 0 then
+		return nil
+	end
+	return candidate_group_keys[math.random(#candidate_group_keys)]
+end
+
+--[[
+	on_shipment_roll_missed_listeners: array of functions fun(missed_roll_context) -> nil. Called once per restock
+	for a trader whose shipment chance roll missed, whichever path rolled (normal restock or reserve_shipment).
+	missed_roll_context is a TraderCustomizerMissedShipmentRoll: trader_id (integer), source ("trim" or "reserve")
+	and group_key (string, the group a shipment would have used). Listeners return nothing and cannot change the
+	result. Errors are logged and do not stop other listeners.
+
+	Monkey-patch example from another script:
+	  trader_customizer_events.on_shipment_roll_missed_listeners[#trader_customizer_events.on_shipment_roll_missed_listeners + 1] = function(missed_roll_context)
+	    printf(string.format("my mod: shipment roll missed for trader %s (%s)", tostring(missed_roll_context.trader_id), missed_roll_context.group_key))
+	  end
+]]
+on_shipment_roll_missed_listeners = {}
+
+-- Trader id -> group key of a shipment waiting for its trim result. Ids only, no userdata.
+local pending_shipments = {}
+
+-- Trader id -> true when the pending shipment was already announced by the caller of reserve_shipment,
+-- so after_trim_listener does not send the news a second time.
+local announced_shipments = {}
+
+-- Trader id -> trim_result of the last trim for which after_trim_listener sent the shipment news. Plain tables only.
+-- Only the current trim can match, because a later trim is a new table (see shipment_news_sent_for_trim).
+local shipment_news_trim_results = {}
+
+-- Trader id -> group key of a shipment pre-rolled for the trader's next restock (see reserve_shipment).
+-- Saved in the save data (reserved_shipments).
+local reserved_shipments = {}
+
+-- Trader id -> true when the reservation was already announced by the caller (saved with reserved_shipments).
+local announced_reservations = {}
+
+-- Trader id -> true when reserve_shipment rolled the chance for this trader's next restock and it missed.
+-- The next real trim then skips its own roll, so a restock gets one chance. Cleared by that trim. Saved in the save data.
+local rolled_without_shipment = {}
+
+-- Trader id -> boost percent (100-500) for the reserved shipment of that trader, set by force_next_shipment.
+-- Used instead of settings.shipment_boost while the reservation lasts. Cleared with the reservation. Saved in the save data.
+local reserved_boosts = {}
+
+--- Tells every on_shipment_roll_missed_listeners entry that a shipment roll missed for one restock.
+--- Does nothing when no group has items, because no shipment would have been picked. A listener that
+--- raises an error is logged and the other listeners still run.
+---@param trader_id integer Trader game object id
+---@param source string "trim" for a normal restock, "reserve" for a pre-rolled restock
+---@param trim_context_like TraderCustomizerTrimContext Only groups is read (see pick_shipment_group)
+---@return nil
+local function notify_shipment_roll_missed(trader_id, source, trim_context_like)
+	local group_key = pick_shipment_group(trim_context_like)
+	if not group_key then
+		return
+	end
+	local missed_roll_context = { trader_id = trader_id, source = source, group_key = group_key }
+	for _, missed_roll_listener in ipairs(on_shipment_roll_missed_listeners) do
+		local listener_succeeded, listener_error = pcall(missed_roll_listener, missed_roll_context)
+		if not listener_succeeded then
+			trader_customizer_utils.log_line(string.format("! [TraderCustomizer] events: shipment roll missed listener failed: %s", tostring(listener_error)))
+		end
+	end
+end
+
+--- Pre-rolls a shipment for one trader's next restock. trader_customizer_alife calls it when a restock
+--- is due. The chance roll happens now; the chosen group is applied at the trader's next real trim
+--- (the roll is not repeated then). Shipment news is not sent here.
+--- When the roll misses, the next real trim skips its own roll (rolled_without_shipment), so each restock is rolled once.
+--- Returns nil and changes nothing when shipments are off, the trader already has a reservation or a
+--- missed roll for this restock, or no group has items. A missed roll returns nil but records the miss.
+--- Public: can be monkey-patched or called from another script, for example:
+---   local reserved_group_key = trader_customizer_events.reserve_shipment(trader_id, { trader_id = trader_id, groups = groups }, true)
+--- already_announced: pass true when the caller has already sent the shipment news, so the restock does not send it again.
+---@param trader_id integer Trader game object id
+---@param trim_context_like TraderCustomizerTrimContext Only trader_id and groups are read
+---@param already_announced boolean|nil True when the caller already sent the shipment news
+---@return string|nil group_key Reserved group key, or nil when nothing was reserved
+function reserve_shipment(trader_id, trim_context_like, already_announced)
+	if not (settings.enable and settings.shipments_enable) then
+		return nil
+	end
+	if reserved_shipments[trader_id] ~= nil then
+		return nil
+	end
+	if rolled_without_shipment[trader_id] then
+		return nil
+	end
+	if not (math.random() * 100 < settings.shipment_chance) then
+		rolled_without_shipment[trader_id] = true
+		trace("trader %s: shipment roll missed, the next trim will not roll", tostring(trader_id))
+		notify_shipment_roll_missed(trader_id, "reserve", trim_context_like)
+		return nil
+	end
+	local picked_group_key = pick_shipment_group(trim_context_like)
+	if not picked_group_key then
+		return nil
+	end
+	reserved_shipments[trader_id] = picked_group_key
+	announced_reservations[trader_id] = already_announced == true
+	trace("trader %s: shipment reserved for %s", tostring(trader_id), picked_group_key)
+	return picked_group_key
+end
+
+--- Clamps a boost percent to the 100-500 range used by shipments.
+---@param boost_percent number Boost in percent, any number
+---@return number clamped_boost_percent Boost in percent, between 100 and 500
+local function clamp_boost_percent(boost_percent)
+	return math.min(500, math.max(100, boost_percent))
+end
+
+--- Public: forces the shipment of one trader's next real restock. The group is reserved now and the boost
+--- replaces the Events shipment boost for that reservation. Refused (false) when the trader id or group key is
+--- invalid, when the boost is not a number, or when the trader already has a reservation. Sends no news.
+--- Public: can be called from another script, for example in on_game_start:
+---   trader_customizer_events.force_next_shipment(trader_id, "guns", 300, false)
+---@param trader_id integer Trader game object id
+---@param group_key string Group key to boost, for example "guns" (must be a TraderCustomizer group)
+---@param boost_percent number Boost in percent (100-500, values outside are clamped)
+---@param already_announced boolean|nil True when the caller already sent the shipment news
+---@return boolean accepted True when the shipment was reserved
+function force_next_shipment(trader_id, group_key, boost_percent, already_announced)
+	if type(trader_id) ~= "number" then
+		return false
+	end
+	local group_key_is_valid = false
+	local call_succeeded, group_order = pcall(trader_customizer.get_group_order)
+	if call_succeeded and type(group_order) == "table" then
+		for _, known_group_key in ipairs(group_order) do
+			if known_group_key == group_key then
+				group_key_is_valid = true
+				break
+			end
+		end
+	end
+	if not group_key_is_valid then
+		return false
+	end
+	if type(boost_percent) ~= "number" then
+		return false
+	end
+	if reserved_shipments[trader_id] ~= nil then
+		return false
+	end
+	reserved_shipments[trader_id] = group_key
+	announced_reservations[trader_id] = already_announced == true
+	reserved_boosts[trader_id] = clamp_boost_percent(boost_percent)
+	trace("trader %s: shipment forced for %s x%.2f", tostring(trader_id), group_key, reserved_boosts[trader_id] / 100)
+	return true
+end
+
+--- Sends the PDA news for a shipment. The trader is re-fetched by id; its label is the fallback.
+---@param trader_id integer Trader game object id
+---@param fallback_label string Label used when the trader object is missing or dead
+---@param group_key string Boosted group key
+---@return nil
+local function send_shipment_news(trader_id, fallback_label, group_key)
+	if not db.actor then
+		return
+	end
+	local call_succeeded, error_message = pcall(function()
+		local sender_name = fallback_label
+		local sender_icon = SHIPMENT_NEWS_ICON_FALLBACK
+		local trader_object = level.object_by_id(trader_id)
+		if trader_object and trader_object:alive() then
+			sender_name = trader_object:character_name() or fallback_label
+			sender_icon = trader_object:character_icon() or SHIPMENT_NEWS_ICON_FALLBACK
+		end
+		local category_name = get_category_display_name(group_key)
+		local message = string.format(game.translate_string(SHIPMENT_TRANSLATION_ID), category_name)
+		db.actor:give_game_news(sender_name, message, sender_icon, NEWS_DELAY_MS, NEWS_DISPLAY_MS)
+	end)
+	if not call_succeeded then
+		trader_customizer_utils.log_line("~ [TraderCustomizer] events: shipment news failed for id %s: %s", tostring(trader_id), tostring(error_message))
+		return
+	end
+	trader_customizer_utils.play_news_sound(settings.news_sound, "events")
+end
+
+-- ----------------------------------------------------------------------
+-- TraderCustomizer hooks
+-- ----------------------------------------------------------------------
+
+--- Before-trim modifier: decides the shortage and shipment multipliers for one trader.
+--- A reservation is used first. Otherwise the shipment chance is rolled here, unless reserve_shipment already
+--- rolled this restock and missed (rolled_without_shipment). Shortage logic always runs.
+--- Returns nil while the main mod's enable is off.
+---@param trim_context TraderCustomizerTrimContext Pre-trim context for one trader
+---@return TraderCustomizerTrimModifier|nil modifier Multipliers to apply, or nil when neither feature applies
+local function before_trim_modifier(trim_context)
+	local trader_id = trim_context.trader_id
+	-- a shipment from an earlier restock must never be reported by this one
+	pending_shipments[trader_id] = nil
+	announced_shipments[trader_id] = nil
+	if not settings.enable then
+		return nil
+	end
+
+	-- Fallback: a storm that the signals missed is ended once both managers report it is over
+	if storm_state.storm_running
+		and not storm_manager_started(SURGE_MANAGER_NAME)
+		and not storm_manager_started(PSI_STORM_MANAGER_NAME) then
+		record_storm_end()
+	end
+
+	local shortage_global = nil
+	if settings.shortage_enable and storm_state.last_storm_end and not storm_state.traders_after_storm[trader_id] then
+		-- mark done first, so a later restock of this trader is never lean
+		storm_state.traders_after_storm[trader_id] = true
+		local storm_end_time = trader_customizer_utils.t2c(storm_state.last_storm_end)
+		local elapsed_seconds = storm_end_time and game.get_game_time():diffSec(storm_end_time)
+		if elapsed_seconds and elapsed_seconds <= settings.shortage_window_hours * SECONDS_PER_HOUR then
+			shortage_global = settings.shortage_percent / 100
+			trace("trader %s: post-storm shortage x%.2f", tostring(trader_id), shortage_global)
+		end
+	end
+
+	local shipment_groups = nil
+	local reserved_group_key = reserved_shipments[trader_id]
+	-- a missed roll from reserve_shipment covers this restock; the flag is consumed by this trim either way
+	local restock_already_rolled = rolled_without_shipment[trader_id] == true
+	rolled_without_shipment[trader_id] = nil
+	if reserved_group_key ~= nil then
+		-- a pre-rolled shipment replaces this restock's roll; it is used or dropped, never rolled again
+		reserved_shipments[trader_id] = nil
+		local reserved_boost_percent = reserved_boosts[trader_id]
+		reserved_boosts[trader_id] = nil
+		local reservation_announced = announced_reservations[trader_id] == true
+		announced_reservations[trader_id] = nil
+		local reserved_group = trim_context.groups and trim_context.groups[reserved_group_key]
+		if settings.shipments_enable and reserved_group and reserved_group.distinct > 0 then
+			local boost_percent = reserved_boost_percent or settings.shipment_boost
+			shipment_groups = { [reserved_group_key] = boost_percent / 100 }
+			pending_shipments[trader_id] = reserved_group_key
+			announced_shipments[trader_id] = reservation_announced
+			trace("trader %s: reserved shipment for %s x%.2f", tostring(trader_id), reserved_group_key, boost_percent / 100)
+		else
+			trace("trader %s: reserved shipment for %s dropped (no items or shipments off)", tostring(trader_id), reserved_group_key)
+		end
+	elseif restock_already_rolled then
+		trace("trader %s: shipment roll skipped, this restock was already rolled", tostring(trader_id))
+	elseif settings.shipments_enable then
+		if math.random() * 100 < settings.shipment_chance then
+			local picked_group_key = pick_shipment_group(trim_context)
+			if picked_group_key then
+				shipment_groups = { [picked_group_key] = settings.shipment_boost / 100 }
+				pending_shipments[trader_id] = picked_group_key
+				trace("trader %s: shipment for %s x%.2f", tostring(trader_id), picked_group_key, settings.shipment_boost / 100)
+			end
+		else
+			notify_shipment_roll_missed(trader_id, "trim", trim_context)
+		end
+	end
+
+	if shortage_global == nil and shipment_groups == nil then
+		return nil
+	end
+	return { global = shortage_global, groups = shipment_groups }
+end
+
+--- Checks whether after_trim_listener would send the shipment news for this trim, from the current pending,
+--- announced and settings state and the kept copies of the shipped group. A contact whose shipment news is
+--- silenced by the Contacts option gets no news here. Changes nothing.
+---@param trim_result TraderCustomizerTrimResult Result of one trim (read only)
+---@return boolean would_send True when the shipment news would be sent for this trim
+local function would_send_shipment_news(trim_result)
+	local trader_id = trim_result.trader_id
+	local shipment_group_key = pending_shipments[trader_id]
+	local shipment_already_announced = announced_shipments[trader_id] == true
+	if not (shipment_group_key and settings.enable and settings.shipment_news and not shipment_already_announced) then
+		return false
+	end
+	local alife_module = rawget(_G, "trader_customizer_alife")
+	if alife_module and type(alife_module.silences_shipment_news) == "function" then
+		local call_succeeded, silenced = pcall(alife_module.silences_shipment_news, trader_id)
+		if call_succeeded and silenced == true then
+			return false
+		end
+	end
+	local result_groups = trim_result.groups or {}
+	local shipped_group = result_groups[shipment_group_key]
+	return shipped_group ~= nil and shipped_group.copies_kept > 0
+end
+
+--- After-trim listener: sends shipment news for the trader's pending shipment. Records the trim it sent for,
+--- so trader_customizer_alife can skip its own restock news for the same trim (see shipment_news_sent_for_trim).
+---@param trim_result TraderCustomizerTrimResult Result of one trim
+---@return nil
+local function after_trim_listener(trim_result)
+	local trader_id = trim_result.trader_id
+	local will_send_news = would_send_shipment_news(trim_result)
+	local shipment_group_key = pending_shipments[trader_id]
+	-- always cleared, whether or not news is sent
+	pending_shipments[trader_id] = nil
+	announced_shipments[trader_id] = nil
+	shipment_news_trim_results[trader_id] = nil
+
+	if will_send_news then
+		send_shipment_news(trader_id, trim_result.label, shipment_group_key)
+		shipment_news_trim_results[trader_id] = trim_result
+	end
+end
+
+--- Public: true when the shipment news was sent for this trim, or this script will send it when its listener runs.
+--- Lets another after-trim listener skip its own news for the same trim, whatever the listener order.
+--- Safe to call before or after the events listener. Does not change any state.
+---@param trim_result TraderCustomizerTrimResult Result of one trim (the same table every listener gets)
+---@return boolean news_sent True when the shipment news is or will be sent for this trim
+function shipment_news_sent_for_trim(trim_result)
+	if shipment_news_trim_results[trim_result.trader_id] == trim_result then
+		return true
+	end
+	return would_send_shipment_news(trim_result)
+end
+
+-- ----------------------------------------------------------------------
+-- MCM / engine callbacks
+-- ----------------------------------------------------------------------
+
+--- Reloads the settings from MCM whenever an option changes.
+---@return nil
+local function on_option_change()
+	local new_settings = load_defaults()
+	if ui_mcm then
+		for setting_key in pairs(new_settings) do
+			local page_id = MAIN_GENERAL_KEY_SET[setting_key] and "tc_general" or "tc_events"
+			local option_value = ui_mcm.get("traders_of_the_zone/trader_customizer/" .. page_id .. "/" .. setting_key)
+			if option_value ~= nil then
+				new_settings[setting_key] = option_value
+			end
+		end
+	end
+	settings = new_settings
+end
+
+--- Saves the storm state into the save data (plain tables only).
+---@param save_data table Save data table (m_data)
+---@return nil
+local function on_save_state(save_data)
+	save_data.trader_customizer_events = {
+		storm_running = storm_state.storm_running,
+		last_storm_end = storm_state.last_storm_end,
+		traders_after_storm = storm_state.traders_after_storm,
+		reserved_shipments = reserved_shipments,
+		reserved_boosts = reserved_boosts,
+		announced_reservations = announced_reservations,
+		rolled_without_shipment = rolled_without_shipment,
+	}
+end
+
+--- Restores the storm state from the save data. Malformed fields fall back to safe defaults.
+---@param save_data table Save data table (m_data)
+---@return nil
+local function on_load_state(save_data)
+	local saved_state = save_data.trader_customizer_events
+	if saved_state then
+		storm_state.storm_running = saved_state.storm_running == true
+		if type(saved_state.last_storm_end) == "table" then
+			storm_state.last_storm_end = saved_state.last_storm_end
+		else
+			storm_state.last_storm_end = nil
+		end
+		if type(saved_state.traders_after_storm) == "table" then
+			storm_state.traders_after_storm = saved_state.traders_after_storm
+		else
+			storm_state.traders_after_storm = {}
+		end
+		reserved_shipments = {}
+		reserved_boosts = {}
+		announced_reservations = {}
+		if type(saved_state.reserved_shipments) == "table" then
+			for trader_id, group_key in pairs(saved_state.reserved_shipments) do
+				if type(trader_id) == "number" and type(group_key) == "string" then
+					reserved_shipments[trader_id] = group_key
+				end
+			end
+		end
+		if type(saved_state.reserved_boosts) == "table" then
+			for trader_id, boost_percent in pairs(saved_state.reserved_boosts) do
+				-- a boost only survives with its reservation, so it can never attach to a later one
+				if type(trader_id) == "number" and type(boost_percent) == "number" and reserved_shipments[trader_id] ~= nil then
+					reserved_boosts[trader_id] = clamp_boost_percent(boost_percent)
+				end
+			end
+		end
+		if type(saved_state.announced_reservations) == "table" then
+			for trader_id, announced in pairs(saved_state.announced_reservations) do
+				if type(trader_id) == "number" and announced == true and reserved_shipments[trader_id] ~= nil then
+					announced_reservations[trader_id] = true
+				end
+			end
+		end
+		rolled_without_shipment = {}
+		if type(saved_state.rolled_without_shipment) == "table" then
+			for trader_id, rolled_value in pairs(saved_state.rolled_without_shipment) do
+				if type(trader_id) == "number" and rolled_value == true then
+					rolled_without_shipment[trader_id] = true
+				end
+			end
+		end
+	end
+end
+
+--- Handles actor_on_first_update. Runs after save data and the storm managers are loaded:
+--- reloads the MCM settings, then detects a storm that is already running on this load.
+---@return nil
+local function on_actor_first_update()
+	on_option_change()
+
+	-- on a load, a storm may already be running (the managers keep their state in the save)
+	if storm_manager_started(SURGE_MANAGER_NAME) or storm_manager_started(PSI_STORM_MANAGER_NAME) then
+		storm_state.storm_running = true
+	end
+end
+
+--- Engine entry point: checks the TraderCustomizer API and registers the hooks.
+---@return nil
+function on_game_start()
+	local api_table = trader_customizer
+	local api_ready = type(api_table) == "table"
+		and type(api_table.before_trim_modifiers) == "table"
+		and type(api_table.after_trim_listeners) == "table"
+		and type(api_table.get_group_order) == "function"
+	if not api_ready then
+		trader_customizer_utils.log_line("! [TraderCustomizer] events: TraderCustomizer extension API missing; events disabled")
+		return
+	end
+
+	if hooks_installed then
+		return
+	end
+	hooks_installed = true
+	local modifier_list = api_table.before_trim_modifiers
+	modifier_list[#modifier_list + 1] = before_trim_modifier
+	local listener_list = api_table.after_trim_listeners
+	listener_list[#listener_list + 1] = after_trim_listener
+	RegisterScriptCallback("actor_on_first_update", on_actor_first_update)
+	RegisterScriptCallback("on_option_change", on_option_change)
+	RegisterScriptCallback("actor_on_interaction", on_actor_interaction)
+	RegisterScriptCallback("on_before_surge", on_before_surge)
+	RegisterScriptCallback("save_state", on_save_state)
+	RegisterScriptCallback("load_state", on_load_state)
+end

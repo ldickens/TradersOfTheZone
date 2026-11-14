@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="windows-1251"?>
+
+<string_table>
+
+	<string id="st_trader_customizer_alife_exchange_actor">
+		<text>Let's exchange PDA contacts.</text>
+	</string>
+	<string id="st_trader_customizer_alife_exchange_npc">
+		<text>Hey, I'll tell you what, I can give you an update when I get some good stock in. Better yet, every now and again I get lucky with extra shipments. Let me give you a shout.</text>
+	</string>
+	<string id="st_trader_customizer_alife_configure_actor">
+		<text>About those stock updates...</text>
+	</string>
+	<string id="st_trader_customizer_alife_configure_npc">
+		<text>Sure, what kind of updates do you want me to send?</text>
+	</string>
+	<string id="st_trader_customizer_alife_notify_restock_actor">
+		<text>Let me know when you restock.</text>
+	</string>
+	<string id="st_trader_customizer_alife_notify_shipment_actor">
+		<text>Let me know when you get special deliveries.</text>
+	</string>
+	<string id="st_trader_customizer_alife_notify_both_actor">
+		<text>Let me know about both restocks and special deliveries.</text>
+	</string>
+	<string id="st_trader_customizer_alife_notify_none_actor">
+		<text>Hold off on the updates for now.</text>
+	</string>
+	<string id="st_trader_customizer_alife_cancel_actor">
+		<text>Actually, it doesn't matter.</text>
+	</string>
+	<string id="st_trader_customizer_alife_notify_restock_npc">
+		<text>Got it. I'll ping you when regular stock comes in.</text>
+	</string>
+	<string id="st_trader_customizer_alife_notify_shipment_npc">
+		<text>Got it. I'll only message you when a special delivery arrives.</text>
+	</string>
+	<string id="st_trader_customizer_alife_notify_both_npc">
+		<text>Deal. I'll let you know whenever new stock or a special delivery comes in.</text>
+	</string>
+	<string id="st_trader_customizer_alife_notify_none_npc">
+		<text>Alright, I'll keep quiet unless you ask again.</text>
+	</string>
+	<string id="st_trader_customizer_alife_restock">
+		<text>Fresh stock just came in. Drop by when you can.</text>
+	</string>
+	<string id="st_trader_customizer_alife_shipment">
+		<text>A big shipment of %s came in with this restock.</text>
+	</string>
+	<string id="st_trader_customizer_alife_confirmed">
+		<text>Hey, it's %s. I'll message you when I get some new stock.</text>
+	</string>
+	<string id="st_trader_customizer_alife_confirmed_plain">
+		<text>Hey. I'll message you when I get some new stock.</text>
+	</string>
+
+</string_table>

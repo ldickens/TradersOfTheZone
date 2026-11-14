@@ -1,0 +1,754 @@
+-- ======================================================================
+-- TraderCustomizer depletion: between restocks, trader stock slowly loses copies,
+-- as if NPC stalkers were buying supplies.
+-- Only the traders in trader_keys deplete (matched by section or name). Their ids are found by story id at
+-- actor_on_first_update, or when the game updates the trader (on_trader_update_listeners). No object scan is made.
+-- Each trader has a clock (last_tick, game time). Every tick_minutes of game time, each stock section rolls once against
+-- its group rate, and a success removes one copy. A restock syncs the clock to the trader's real last restock time.
+-- A trader that was away (other level, offline) catches up when it comes online, up to max_catchup_ticks.
+-- Depletion pauses while an inventory or trade window is open.
+-- Settings come from trader_customizer_mcm.script (MCM page tc_depletion), with defaults read from its
+-- op table. enable and debug_mode come from the main page tc_general.
+-- Saved data holds plain tables only (ids and GameTimeTables).
+-- ======================================================================
+
+local POLL_INTERVAL_SECONDS = 10
+local POLL_EVENT_ID = "trader_customizer_depletion"
+local POLL_ACTION_NAME = "poll"
+local SECONDS_PER_MINUTE = 60
+local SECONDS_PER_HOUR = 3600
+local DEFAULT_RESTOCK_HOURS = 24
+local INVENTORY_WINDOW_NAME = "UIInventory"
+local QUEST_GROUP_KEY = "quest"
+local UNGROUPED_GROUP_KEY = "ungrouped"
+local AMMO_BASIC_GROUP_KEY = "ammo_basic"
+local IMMUNE_KEEP_CHANCE = 100
+
+-- Group keys that have a <group>_rate option on the tc_depletion page (ungrouped included).
+-- Any other group key from the core is treated as ungrouped, like the core does.
+local DEPLETION_GROUP_SET = {
+	guns = true,
+	handguns = true,
+	knives = true,
+	attachments = true,
+	explosives = true,
+	ammo_basic = true,
+	ammo_ap = true,
+	ammo_special = true,
+	outfits = true,
+	helmets = true,
+	backpacks = true,
+	belt = true,
+	food = true,
+	medical = true,
+	repair = true,
+	mags = true,
+	ungrouped = true,
+}
+
+-- MCM options that live on the tc_general page of the main mod (every other option is tc_depletion)
+local MAIN_GENERAL_KEY_SET = { enable = true, debug_mode = true }
+
+--[[
+	reserve_floor: section -> minimum copies that depletion never goes below. Plain string keys.
+	A section missing from this table has a floor of 0 (min_copies still applies).
+	The floor used is max(reserve_floor[section], min_copies).
+
+	group_rate_override: group key -> percent chance per tick (0-100). Wins over the MCM <group>_rate
+	option when set. Group keys: "guns", "handguns", "knives", "attachments", "explosives", "ammo_basic",
+	"ammo_ap", "ammo_special", "outfits", "helmets", "backpacks", "belt", "food", "medical", "repair", "mags",
+	"ungrouped". rate_multiplier still scales the value.
+
+	Items the trader_customizer lists keep at 100% are immune and never depleted.
+
+	Monkey-patch example from another script (on_game_start):
+	  function on_game_start()
+	    local depletion = trader_customizer_depletion
+	    depletion.reserve_floor.ammo_9x19_fmj = 4
+	    depletion.group_rate_override.food = 5
+	  end
+]]
+reserve_floor = {
+	bandage = 3,
+	medkit = 2,
+	ammo_12x70_buck = 1,
+	ammo_9x18_fmj = 1,
+	ammo_9x19_fmj = 1,
+}
+
+group_rate_override = {}
+
+--[[
+	trader_keys: set of NPC sections or object names that deplete. Key -> true. A trader matches when its section
+	or its name is a key. Matches are found by story id at actor_on_first_update, or when the game updates the trader.
+	Keys are validated at runtime by get_valid_trader, so non-trading quest NPCs in this list are harmless.
+	Add keys in on_game_start, so they are looked up by story id at the next actor_on_first_update.
+
+	Monkey-patch example from another script (on_game_start):
+	  function on_game_start()
+	    local depletion = trader_customizer_depletion
+	    depletion.trader_keys["my_trader_section"] = true
+	    depletion.trader_keys["esc_m_trader"] = nil -- excludes a built-in entry
+	  end
+]]
+trader_keys = {
+	-- Cordon
+	esc_m_trader = true,
+	esc_2_12_stalker_nimble = true,
+	esc_2_12_stalker_trader = true,
+	esc_main_base_trader_mlr = true,
+	esc_smart_terrain_5_7_loner_mechanic_stalker = true,
+	esc_3_16_military_trader = true,
+	-- Garbage
+	hunter_gar_trader = true,
+	baraholka_trader = true,
+	baraholka_trader_night = true,
+	-- Agroprom
+	agr_smart_terrain_1_6_army_trader_stalker = true,
+	agr_smart_terrain_1_6_army_mechanic_stalker = true,
+	agr_1_6_medic_army_mlr = true,
+	agr_1_6_barman_army_mlr = true,
+	-- Dark Valley
+	val_smart_terrain_7_4_bandit_trader_stalker = true,
+	val_smart_terrain_7_3_bandit_mechanic_stalker = true,
+	-- Bar
+	bar_visitors_barman_stalker_trader = true,
+	bar_visitors_stalker_mechanic = true,
+	bar_dolg_medic = true,
+	bar_dolg_general_petrenko_stalker = true,
+	-- Yantar
+	yan_stalker_sakharov = true,
+	mechanic_army_yan_mlr = true,
+	yan_povar_army_mlr = true,
+	yan_ecolog_kruglov = true,
+	-- Great Swamps
+	mar_base_stalker_tech = true,
+	mar_base_owl_stalker_trader = true,
+	mar_base_stalker_barmen = true,
+	mar_smart_terrain_doc_doctor = true,
+	mar_smart_terrain_base_doctor = true,
+	-- Army Warehouses
+	army_south_mechan_mlr = true,
+	mil_smart_terrain_7_10_freedom_trader_stalker = true,
+	mil_smart_terrain_7_7_freedom_mechanic_stalker = true,
+	mil_freedom_medic = true,
+	mil_freedom_barman_mlr = true,
+	-- Dead City
+	cit_killers_merc_trader_stalker = true,
+	cit_killers_merc_mechanic_stalker = true,
+	cit_killers_merc_medic_stalker = true,
+	cit_killers_merc_barman_mlr = true,
+	-- Darkscape
+	dasc_trade_mlr = true,
+	dasc_tech_mlr = true,
+	-- Red Forest
+	red_forester_tech = true,
+	red_m_lesnik = true,
+	red_greh_trader = true,
+	red_greh_tech = true,
+	-- Jupiter
+	jup_a6_stalker_barmen = true,
+	jup_a6_stalker_medik = true,
+	jup_a6_freedom_trader_ashot = true,
+	jup_b217_stalker_tech = true,
+	jup_b6_scientist_tech = true,
+	jup_b220_trapper = true,
+	jup_cont_trader_bandit = true,
+	jup_cont_mech_bandit = true,
+	jup_depo_isg_tech = true,
+	-- Zaton
+	zat_a2_stalker_nimble = true,
+	zat_a2_stalker_mechanic = true,
+	zat_b30_owl_stalker_trader = true,
+	zat_a2_stalker_barmen = true,
+	zat_b22_stalker_medic = true,
+	zat_tech_mlr = true,
+	zat_stancia_trader_merc = true,
+	zat_stancia_mech_merc = true,
+	-- Pripyat (includes the Monolith traders that carry no level prefix)
+	pri_monolith_monolith_trader_stalker = true,
+	pri_monolith_monolith_mechanic_stalker = true,
+	trader_pri_a15_mlr = true,
+	pri_medic_stalker = true,
+	merc_pri_a18_mech_mlr = true,
+	pri_special_trader_mlr = true,
+	mechanic_monolith_kbo = true,
+	trader_monolith_kbo = true,
+	mechanic_monolith_jup_depo = true,
+	trader_monolith_jup_depo = true,
+	monolith_bridge_trader_mlr = true,
+}
+
+-- ----------------------------------------------------------------------
+-- Shape documentation (type annotations only)
+-- ----------------------------------------------------------------------
+
+---@class TraderCustomizerDepletionSettings
+---@field enable boolean Main mod on/off, read from tc_general (MCM "enable")
+---@field debug_mode boolean Verbose trace logging, read from tc_general (MCM "debug_mode")
+---@field depletion_enable boolean Depletion on/off (MCM "depletion_enable")
+---@field tick_minutes number 15-240, game minutes per tick (MCM "tick_minutes")
+---@field max_catchup_ticks number 1-48, most ticks applied at once after an absence (MCM "max_catchup_ticks")
+---@field rate_multiplier number 0-300, % multiplier on every group rate (MCM "rate_multiplier")
+---@field min_copies number 0-5, copies every section keeps at least (MCM "min_copies")
+---@field guns_rate number 0-100, % chance per tick (MCM "guns_rate")
+---@field handguns_rate number 0-100, % chance per tick (MCM "handguns_rate")
+---@field knives_rate number 0-100, % chance per tick (MCM "knives_rate")
+---@field attachments_rate number 0-100, % chance per tick (MCM "attachments_rate")
+---@field explosives_rate number 0-100, % chance per tick (MCM "explosives_rate")
+---@field ammo_basic_rate number 0-100, % chance per tick (MCM "ammo_basic_rate")
+---@field ammo_ap_rate number 0-100, % chance per tick (MCM "ammo_ap_rate")
+---@field ammo_special_rate number 0-100, % chance per tick (MCM "ammo_special_rate")
+---@field outfits_rate number 0-100, % chance per tick (MCM "outfits_rate")
+---@field helmets_rate number 0-100, % chance per tick (MCM "helmets_rate")
+---@field backpacks_rate number 0-100, % chance per tick (MCM "backpacks_rate")
+---@field belt_rate number 0-100, % chance per tick (MCM "belt_rate")
+---@field food_rate number 0-100, % chance per tick (MCM "food_rate")
+---@field medical_rate number 0-100, % chance per tick (MCM "medical_rate")
+---@field repair_rate number 0-100, % chance per tick (MCM "repair_rate")
+---@field mags_rate number 0-100, % chance per tick (MCM "mags_rate")
+---@field ungrouped_rate number 0-100, % chance per tick (MCM "ungrouped_rate")
+
+-- ----------------------------------------------------------------------
+-- State. Ids and plain tables only, never game objects.
+-- ----------------------------------------------------------------------
+
+-- Trader id -> ResupplyTime of the trader's clock (the last tick, or the last restock)
+local last_tick = {}
+
+-- Trader id -> seconds already elapsed toward the next tick (never negative). Saved with the clock.
+local carry_seconds = {}
+
+-- Trader id -> true for every trader this script depletes (found by story id or by a trader update). Saved as an array.
+local known_traders = {}
+
+local hooks_installed = false
+local poll_scheduled = false
+local inventory_window_open = false
+
+-- ----------------------------------------------------------------------
+-- Settings
+-- ----------------------------------------------------------------------
+
+--- Loads the defaults from the MCM op table (works without MCM too). Depletion options come from
+--- page tc_depletion; enable and debug_mode come from page tc_general.
+---@return TraderCustomizerDepletionSettings defaults Defaults keyed by option id (empty table without MCM)
+local function load_defaults()
+	local defaults_table = {}
+	local depletion_page = trader_customizer_utils.find_mcm_page("tc_depletion")
+	if depletion_page and depletion_page.gr then
+		trader_customizer_utils.walk_defaults(depletion_page.gr, defaults_table)
+	end
+	local general_page = trader_customizer_utils.find_mcm_page("tc_general")
+	if general_page and general_page.gr then
+		local general_defaults_table = {}
+		trader_customizer_utils.walk_defaults(general_page.gr, general_defaults_table)
+		for setting_key in pairs(MAIN_GENERAL_KEY_SET) do
+			defaults_table[setting_key] = general_defaults_table[setting_key]
+		end
+	end
+	return defaults_table
+end
+local settings = load_defaults()
+
+--- Prints a "[TraderCustomizer] depletion:" debug line, only when debug_mode is on.
+---@param format_string string printf-style format string
+---@param ... any Values for the format string
+---@return nil
+local function trace(format_string, ...)
+	if settings.debug_mode then
+		trader_customizer_utils.log_line("[TraderCustomizer] depletion: " .. format_string, ...)
+	end
+end
+
+-- ----------------------------------------------------------------------
+-- Clock
+-- ----------------------------------------------------------------------
+
+--- Works out how many ticks are due for a trader and moves its clock. A trader with no clock (no restock record yet)
+--- starts from the half-cycle assumption: last_tick is now and carry_seconds is half a restock cycle, so the normal
+--- maths below may run ticks at once. Elapsed time is measured from last_tick plus carry_seconds, so a partial tick is
+--- kept for the next poll instead of being lost. Ticks are capped at max_catchup_ticks; when the cap is hit the clock
+--- is set to now and the carry is cleared.
+---@param trader_id integer Trader game object id
+---@param now_game_time userdata CTime of the current game time
+---@return integer ticks_due Ticks to run now (0 when none)
+local function advance_clock(trader_id, now_game_time)
+	local tick_minutes = settings.tick_minutes
+	local max_ticks = settings.max_catchup_ticks
+	if type(tick_minutes) ~= "number" or tick_minutes <= 0 or type(max_ticks) ~= "number" then
+		return 0
+	end
+	local now_table = trader_customizer_utils.c2t(now_game_time)
+	local saved_time = last_tick[trader_id]
+	if saved_time == nil then
+		saved_time = now_table
+		last_tick[trader_id] = now_table
+		local half_cycle_seconds
+		local shorter_restocks_module = trader_customizer_utils.get_shorter_restocks()
+		if shorter_restocks_module then
+			local interval_succeeded, interval_seconds = pcall(shorter_restocks_module.get_restock_interval_seconds, trader_id)
+			if interval_succeeded and type(interval_seconds) == "number" and interval_seconds > 0 then
+				half_cycle_seconds = interval_seconds / 2
+			end
+		end
+		if not half_cycle_seconds then
+			local cycle_hours = DEFAULT_RESTOCK_HOURS
+			local difficulties_module = rawget(_G, "game_difficulties")
+			if type(difficulties_module) == "table" and type(difficulties_module.get_eco_factor) == "function" then
+				local lookup_succeeded, eco_hours = pcall(difficulties_module.get_eco_factor, "restock")
+				if lookup_succeeded and type(eco_hours) == "number" then
+					cycle_hours = eco_hours
+				end
+			end
+			half_cycle_seconds = cycle_hours * SECONDS_PER_HOUR / 2
+		end
+		carry_seconds[trader_id] = half_cycle_seconds
+		trace("trader %s: no restock record, assuming the last restock was half a cycle ago", tostring(trader_id))
+	end
+	local raw_diff_seconds = now_game_time:diffSec(trader_customizer_utils.t2c(saved_time))
+	if raw_diff_seconds < 0 then
+		-- clock is ahead of game time (for example after a save from another run): restart it
+		last_tick[trader_id] = now_table
+		carry_seconds[trader_id] = 0
+		return 0
+	end
+	local elapsed_seconds = raw_diff_seconds + (carry_seconds[trader_id] or 0)
+	local tick_seconds = tick_minutes * SECONDS_PER_MINUTE
+	local raw_ticks = math.floor(elapsed_seconds / tick_seconds)
+	if raw_ticks <= 0 then
+		-- less than one tick so far: keep last_tick and carry, so elapsed time keeps accumulating from saved_time
+		return 0
+	end
+	if raw_ticks > max_ticks then
+		last_tick[trader_id] = now_table
+		carry_seconds[trader_id] = 0
+		trace("trader %s: %d ticks due, capped at %d", tostring(trader_id), raw_ticks, max_ticks)
+		return max_ticks
+	end
+	last_tick[trader_id] = now_table
+	carry_seconds[trader_id] = elapsed_seconds - raw_ticks * tick_seconds
+	return raw_ticks
+end
+
+-- ----------------------------------------------------------------------
+-- Depletion pass
+-- ----------------------------------------------------------------------
+
+--- Groups a trader's depletable stock by section in one iterate_inventory pass. Ids only.
+--- Quest items and immune sections (keep chance 100) are left out.
+---@param trader_object game_object Live trader (read only during the pass)
+---@param trader_type integer Trader type from get_valid_trader
+---@return table<string, table> stock_by_section Section -> stock (ids only)
+local function collect_depletable_stock(trader_object, trader_type)
+	local keep_chances = trader_customizer.get_keep_chances(trader_object, trader_type)
+	local stock_by_section = {}
+	-- _ is the inventory owner passed by iterate_inventory (unused here)
+	trader_object:iterate_inventory(function(_, item)
+		local section = item:section()
+		local group_key = trader_customizer.classify_section(item, section)
+		if group_key == QUEST_GROUP_KEY then
+			return
+		end
+		if not (group_key and DEPLETION_GROUP_SET[group_key]) then
+			-- ungrouped by the core: common ammo the core leaves ungrouped uses the ammo basic rate
+			if IsAmmo(item) then
+				group_key = AMMO_BASIC_GROUP_KEY
+			else
+				group_key = UNGROUPED_GROUP_KEY
+			end
+		end
+		local keep_chance = keep_chances[section]
+		if keep_chance ~= nil and keep_chance >= IMMUNE_KEEP_CHANCE then
+			return
+		end
+		local section_stock = stock_by_section[section]
+		if not section_stock then
+			section_stock = { group_key = group_key, item_ids = {} }
+			stock_by_section[section] = section_stock
+		end
+		section_stock.item_ids[#section_stock.item_ids + 1] = item:id()
+	end, trader_object)
+	return stock_by_section
+end
+
+--- Runs the depletion ticks for one trader. Each tick, each section above its floor rolls once against its group rate;
+--- a success pops one id. The items are released only after the iteration has ended.
+---@param trader_object game_object Live trader
+---@param trader_type integer Trader type from get_valid_trader
+---@param ticks_due integer Ticks to run now (at least 1)
+---@return integer released_count Items released
+local function deplete_trader_stock(trader_object, trader_type, ticks_due)
+	local trader_id = trader_object:id()
+	local trader_name = tostring(trader_object:character_name() or trader_object:section())
+	local stock_by_section = collect_depletable_stock(trader_object, trader_type)
+
+	local floor_by_section, rate_by_group = {}, {}
+	for section, section_stock in pairs(stock_by_section) do
+		local reserved_copies = tonumber(reserve_floor[section]) or 0
+		local minimum_copies = tonumber(settings.min_copies) or 0
+		floor_by_section[section] = math.max(reserved_copies, minimum_copies)
+		local group_key = section_stock.group_key
+		if rate_by_group[group_key] == nil then
+			local percent = group_rate_override[group_key]
+			if percent == nil then
+				percent = settings[group_key .. "_rate"]
+			end
+			if type(percent) ~= "number" then
+				percent = 0
+			end
+			local rate_multiplier = settings.rate_multiplier
+			if type(rate_multiplier) ~= "number" then
+				rate_multiplier = 0
+			end
+			rate_by_group[group_key] = trader_customizer_utils.clamp01(percent / 100 * rate_multiplier / 100)
+		end
+	end
+
+	local removed_ids = {}
+	local removed_by_section = {}
+	for _ = 1, ticks_due do
+		for section, section_stock in pairs(stock_by_section) do
+			if #section_stock.item_ids > floor_by_section[section]
+				and math.random() < rate_by_group[section_stock.group_key] then
+				removed_ids[#removed_ids + 1] = table.remove(section_stock.item_ids)
+				removed_by_section[section] = (removed_by_section[section] or 0) + 1
+			end
+		end
+	end
+
+	-- release after all decisions, never during iterate_inventory
+	local released_count = 0
+	for _, item_id in ipairs(removed_ids) do
+		local server_object = alife_object(item_id)
+		if server_object then
+			alife_release(server_object)
+			released_count = released_count + 1
+		end
+	end
+
+	for section, removed_count in pairs(removed_by_section) do
+		trace(
+			"%s [%s]: %s -%d, %d left (floor %d, rate %.1f%%)",
+			trader_name,
+			tostring(trader_id),
+			section,
+			removed_count,
+			#stock_by_section[section].item_ids,
+			floor_by_section[section],
+			rate_by_group[stock_by_section[section].group_key] * 100
+		)
+	end
+	if released_count > 0 then
+		trader_customizer_utils.log_line(
+			"[TraderCustomizer] depletion: %s [%s] lost %d items over %d ticks",
+			trader_name,
+			tostring(trader_id),
+			released_count,
+			ticks_due
+		)
+	end
+	return released_count
+end
+
+-- ----------------------------------------------------------------------
+-- Known traders
+-- ----------------------------------------------------------------------
+
+--- True when a trader section or name is a key in trader_keys. A nil value never matches.
+---@param trader_section string|nil Section of the trader
+---@param trader_name string|nil Object name of the trader (npc:name(), not the display name)
+---@return boolean matched
+local function is_trader_key_match(trader_section, trader_name)
+	if trader_section ~= nil and trader_keys[trader_section] then
+		return true
+	end
+	if trader_name ~= nil and trader_keys[trader_name] then
+		return true
+	end
+	return false
+end
+
+--- Checks one known id for the poll. Returns the trader type when the trader should deplete now. Returns
+--- should_unregister true when the id is reused by another object, or its key was removed from trader_keys.
+--- An offline, dead or not-ready trader is skipped without unregistering. get_valid_trader is called through pcall.
+---@param trader_id integer Known trader game object id
+---@return integer|nil trader_type Trader type when the trader is valid and due for depletion, nil otherwise
+---@return boolean should_unregister True when the id should be forgotten
+local function check_known_trader(trader_id)
+	local trader_object = level.object_by_id(trader_id)
+	if not trader_object then
+		return nil, false
+	end
+	if not trader_customizer.is_trader_candidate(trader_object) then
+		return nil, true
+	end
+	local trader_section = trader_object:section()
+	local trader_name = trader_object:name()
+	if not is_trader_key_match(trader_section, trader_name) then
+		return nil, true
+	end
+	if not trader_object:alive() then
+		return nil, false
+	end
+	local lookup_succeeded, lookup_object_or_error, lookup_reason, lookup_trader_type =
+		pcall(trader_customizer.get_valid_trader, trader_id)
+	if not lookup_succeeded then
+		trader_customizer_utils.log_line("~ [TraderCustomizer] depletion: trader check failed for id %s: %s", tostring(trader_id), tostring(lookup_object_or_error))
+		return nil, false
+	end
+	if lookup_reason ~= nil then
+		return nil, false
+	end
+	return lookup_trader_type, false
+end
+
+-- ----------------------------------------------------------------------
+-- Poll
+-- ----------------------------------------------------------------------
+
+--- Runs one poll: checks each known trader, forgets the ids that no longer match, then runs the depletion for each
+--- valid one. Does nothing while depletion or the main mod is off, or while an inventory or trade window is open.
+---@return nil
+local function poll_traders()
+	if not (settings.enable and settings.depletion_enable) then
+		return
+	end
+	if inventory_window_open then
+		return
+	end
+	-- collect first, then change state and deplete: nothing is released while known_traders is being walked
+	local trader_entries = {}
+	local unregister_ids = {}
+	for trader_id in pairs(known_traders) do
+		local check_succeeded, trader_type_or_nil, should_unregister = pcall(check_known_trader, trader_id)
+		if not check_succeeded then
+			trader_customizer_utils.log_line("! [TraderCustomizer] depletion: check failed for id %s: %s", tostring(trader_id), tostring(trader_type_or_nil))
+		elseif should_unregister then
+			unregister_ids[#unregister_ids + 1] = trader_id
+		elseif trader_type_or_nil then
+			local trader_entry = { trader_id = trader_id, trader_type = trader_type_or_nil }
+			trader_entries[#trader_entries + 1] = trader_entry
+		end
+	end
+	for _, unregister_id in ipairs(unregister_ids) do
+		known_traders[unregister_id] = nil
+		last_tick[unregister_id] = nil
+		carry_seconds[unregister_id] = nil
+	end
+	local now_game_time = game.get_game_time()
+	for _, trader_entry in ipairs(trader_entries) do
+		local depletion_succeeded, error_message = pcall(function()
+			local trader_id = trader_entry.trader_id
+			local trader_object = level.object_by_id(trader_id)
+			if not (trader_object and trader_object:alive()) then
+				return
+			end
+			local ticks_due = advance_clock(trader_id, now_game_time)
+			if ticks_due > 0 then
+				deplete_trader_stock(trader_object, trader_entry.trader_type, ticks_due)
+			end
+		end)
+		if not depletion_succeeded then
+			trader_customizer_utils.log_line("! [TraderCustomizer] depletion: failed for id %s: %s", tostring(trader_entry.trader_id), tostring(error_message))
+		end
+	end
+end
+
+--- Poll timer body: runs one poll inside pcall, then re-arms itself. Always returns false, so the poll keeps running.
+---@return boolean finished Always false
+local function on_poll_timer()
+	local call_succeeded, error_message = pcall(poll_traders)
+	if not call_succeeded then
+		trader_customizer_utils.log_line("! [TraderCustomizer] depletion: poll failed: %s", tostring(error_message))
+	end
+	ResetTimeEvent(POLL_EVENT_ID, POLL_ACTION_NAME, POLL_INTERVAL_SECONDS)
+	return false
+end
+
+-- ----------------------------------------------------------------------
+-- TraderCustomizer hooks
+-- ----------------------------------------------------------------------
+
+--- Trader-update listener (on_trader_update_listeners). A trader matching trader_keys becomes known. Its clock is set to
+--- the real last restock time when it is new, has no clock, or was just restocked. Otherwise its clock is left alone.
+--- With Ellion's ShorterRestocks active, that real time comes from its API; otherwise from the profile copy.
+---@param trader_update TraderCustomizerTraderUpdate Ids, strings, booleans and a plain resupply_time copy
+---@return nil
+local function on_trader_update(trader_update)
+	local trader_id = trader_update.trader_id
+	if not is_trader_key_match(trader_update.trader_section, trader_update.trader_name) then
+		return
+	end
+	local newly_registered = not known_traders[trader_id]
+	known_traders[trader_id] = true
+	if newly_registered or last_tick[trader_id] == nil or trader_update.restocked then
+		local restock_time = nil
+		local shorter_restocks_module = trader_customizer_utils.get_shorter_restocks()
+		if shorter_restocks_module then
+			local call_succeeded, shorter_restock_time = pcall(shorter_restocks_module.get_last_restock_time, trader_id)
+			if call_succeeded then
+				restock_time = trader_customizer_utils.copy_resupply_time(shorter_restock_time)
+			end
+		end
+		if not restock_time then
+			restock_time = trader_customizer_utils.copy_resupply_time(trader_update.resupply_time)
+		end
+		if restock_time then
+			last_tick[trader_id] = restock_time
+		else
+			last_tick[trader_id] = trader_customizer_utils.c2t(game.get_game_time())
+		end
+		carry_seconds[trader_id] = 0
+	end
+end
+
+-- ----------------------------------------------------------------------
+-- MCM / engine callbacks
+-- ----------------------------------------------------------------------
+
+--- Reloads the settings from MCM whenever an option changes.
+---@return nil
+local function on_option_change()
+	local new_settings = load_defaults()
+	if ui_mcm then
+		for setting_key in pairs(new_settings) do
+			local page_id = MAIN_GENERAL_KEY_SET[setting_key] and "tc_general" or "tc_depletion"
+			local option_value = ui_mcm.get("traders_of_the_zone/trader_customizer/" .. page_id .. "/" .. setting_key)
+			if option_value ~= nil then
+				new_settings[setting_key] = option_value
+			end
+		end
+	end
+	settings = new_settings
+end
+
+--- GUI_on_show handler: pauses depletion while the inventory or trade window is open.
+---@param window_name string Name of the GUI window being shown
+---@param _ any Callback argument (unused)
+---@return nil
+local function on_gui_show(window_name, _)
+	if window_name == INVENTORY_WINDOW_NAME then
+		inventory_window_open = true
+	end
+end
+
+--- GUI_on_hide handler: resumes depletion when the inventory or trade window closes.
+---@param window_name string Name of the GUI window being hidden
+---@param _ any Callback argument (unused)
+---@return nil
+local function on_gui_hide(window_name, _)
+	if window_name == INVENTORY_WINDOW_NAME then
+		inventory_window_open = false
+	end
+end
+
+--- Saves the trader clocks, their carry seconds and the known trader ids into the save data (plain tables only).
+---@param save_data table Save data table (m_data)
+---@return nil
+local function on_save_state(save_data)
+	local saved_last_tick = {}
+	for trader_id, clock_time in pairs(last_tick) do
+		saved_last_tick[trader_id] = trader_customizer_utils.copy_resupply_time(clock_time)
+	end
+	local saved_carry_seconds = {}
+	for trader_id, carried_seconds in pairs(carry_seconds) do
+		saved_carry_seconds[trader_id] = carried_seconds
+	end
+	local saved_known_traders = {}
+	for trader_id in pairs(known_traders) do
+		saved_known_traders[#saved_known_traders + 1] = trader_id
+	end
+	save_data.trader_customizer_depletion = {
+		last_tick = saved_last_tick,
+		carry_seconds = saved_carry_seconds,
+		known_traders = saved_known_traders,
+	}
+end
+
+--- Restores the trader clocks, carry seconds and known trader ids from the save data. Clock entries with a non-number id
+--- or an incomplete time table are dropped. Carry entries need a number id and a non-negative number value; others are
+--- skipped. Known trader entries must be numbers, and anything else is dropped. Missing fields mean nothing saved.
+---@param save_data table Save data table (m_data)
+---@return nil
+local function on_load_state(save_data)
+	local restored_last_tick = {}
+	local restored_carry_seconds = {}
+	local restored_known_traders = {}
+	local saved_state = save_data.trader_customizer_depletion
+	if type(saved_state) == "table" and type(saved_state.last_tick) == "table" then
+		for trader_id, saved_time in pairs(saved_state.last_tick) do
+			local copied_time = trader_customizer_utils.copy_resupply_time(saved_time)
+			if type(trader_id) == "number" and copied_time then
+				restored_last_tick[trader_id] = copied_time
+			end
+		end
+	end
+	if type(saved_state) == "table" and type(saved_state.carry_seconds) == "table" then
+		for trader_id, saved_carry in pairs(saved_state.carry_seconds) do
+			if type(trader_id) == "number" and type(saved_carry) == "number" and saved_carry >= 0 then
+				restored_carry_seconds[trader_id] = saved_carry
+			end
+		end
+	end
+	if type(saved_state) == "table" and type(saved_state.known_traders) == "table" then
+		for _, saved_trader_id in ipairs(saved_state.known_traders) do
+			if type(saved_trader_id) == "number" then
+				restored_known_traders[saved_trader_id] = true
+			end
+		end
+	end
+	last_tick = restored_last_tick
+	carry_seconds = restored_carry_seconds
+	known_traders = restored_known_traders
+end
+
+--- Handles actor_on_first_update: reloads the MCM settings, registers the trader_keys found by story id, clears the
+--- window flag, and starts the poll.
+---@return nil
+local function on_actor_first_update()
+	on_option_change()
+	local story_id_lookup = rawget(_G, "get_story_object_id")
+	if type(story_id_lookup) == "function" then
+		for trader_key in pairs(trader_keys) do
+			local lookup_succeeded, story_trader_id = pcall(story_id_lookup, trader_key)
+			if lookup_succeeded and type(story_trader_id) == "number" then
+				known_traders[story_trader_id] = true
+			end
+		end
+	end
+	inventory_window_open = false
+	if not poll_scheduled then
+		poll_scheduled = true
+		CreateTimeEvent(POLL_EVENT_ID, POLL_ACTION_NAME, POLL_INTERVAL_SECONDS, on_poll_timer)
+	end
+end
+
+--- Engine entry point: checks the TraderCustomizer API and registers the hooks.
+---@return nil
+function on_game_start()
+	local api_table = trader_customizer
+	local api_ready = type(api_table) == "table"
+		and type(api_table.on_trader_update_listeners) == "table"
+		and type(api_table.get_valid_trader) == "function"
+		and type(api_table.is_trader_candidate) == "function"
+		and type(api_table.classify_section) == "function"
+		and type(api_table.get_keep_chances) == "function"
+	if not api_ready then
+		trader_customizer_utils.log_line("! [TraderCustomizer] depletion: TraderCustomizer extension API missing; depletion disabled")
+		return
+	end
+
+	if hooks_installed then
+		return
+	end
+	hooks_installed = true
+	local listener_list = api_table.on_trader_update_listeners
+	listener_list[#listener_list + 1] = on_trader_update
+	RegisterScriptCallback("actor_on_first_update", on_actor_first_update)
+	RegisterScriptCallback("on_option_change", on_option_change)
+	RegisterScriptCallback("save_state", on_save_state)
+	RegisterScriptCallback("load_state", on_load_state)
+	RegisterScriptCallback("GUI_on_show", on_gui_show)
+	RegisterScriptCallback("GUI_on_hide", on_gui_hide)
+end

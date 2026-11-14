@@ -1,0 +1,6 @@
+meta.ini
+*.bak
+*.tmp
+Thumbs.db
+.vs/
+.claude/

@@ -1,0 +1,166 @@
+-- ======================================================================
+-- TraderCustomizer alife (DXML part): adds the "exchange PDA contacts" and
+-- "configure stock notifications" options to trader dialogues.
+-- Needs DXML (dxml_core). Without DXML nothing here runs, and a trader becomes a contact on the
+-- first trade instead (see trader_customizer_alife.script).
+-- ======================================================================
+
+local EXCHANGE_DIALOG_ID = "trader_customizer_alife_exchange_contacts"
+local CONFIGURE_DIALOG_ID = "trader_customizer_alife_configure_notifications"
+local DIALOGS_XML_FILE_NAME = [[gameplay\dialogs.xml]]
+
+-- Trader dialog lists the option is attached to. "dm_init_batender" is the spelling used by the game data.
+local TRADER_DIALOG_HOOK_IDS = { "dm_init_trader", "dm_init_mechanic", "dm_init_medic", "dm_init_batender" }
+
+-- Dialog 1: initial contact exchange with subsequent notification preference selection.
+local EXCHANGE_DIALOG_XML = [[
+<dialog id="trader_customizer_alife_exchange_contacts">
+	<precondition>trader_customizer_alife.can_exchange_contacts</precondition>
+	<phrase_list>
+		<phrase id="0">
+			<text>st_trader_customizer_alife_exchange_actor</text>
+			<next>1</next>
+		</phrase>
+		<phrase id="1">
+			<text>st_trader_customizer_alife_exchange_npc</text>
+			<action>trader_customizer_alife.exchange_contacts</action>
+			<action>trader_customizer_alife.enter_notification_dialog</action>
+			<next>2</next>
+			<next>3</next>
+			<next>4</next>
+			<next>5</next>
+			<next>6</next>
+		</phrase>
+		<phrase id="2">
+			<text>st_trader_customizer_alife_notify_restock_actor</text>
+			<next>12</next>
+		</phrase>
+		<phrase id="3">
+			<text>st_trader_customizer_alife_notify_shipment_actor</text>
+			<next>13</next>
+		</phrase>
+		<phrase id="4">
+			<text>st_trader_customizer_alife_notify_both_actor</text>
+			<next>14</next>
+		</phrase>
+		<phrase id="5">
+			<text>st_trader_customizer_alife_notify_none_actor</text>
+			<next>15</next>
+		</phrase>
+		<phrase id="6">
+			<text>st_trader_customizer_alife_cancel_actor</text>
+			<action>trader_customizer_alife.leave_notification_dialog</action>
+		</phrase>
+		<phrase id="12">
+			<text>st_trader_customizer_alife_notify_restock_npc</text>
+			<action>trader_customizer_alife.set_notify_restocks_only</action>
+		</phrase>
+		<phrase id="13">
+			<text>st_trader_customizer_alife_notify_shipment_npc</text>
+			<action>trader_customizer_alife.set_notify_shipments_only</action>
+		</phrase>
+		<phrase id="14">
+			<text>st_trader_customizer_alife_notify_both_npc</text>
+			<action>trader_customizer_alife.set_notify_both</action>
+		</phrase>
+		<phrase id="15">
+			<text>st_trader_customizer_alife_notify_none_npc</text>
+			<action>trader_customizer_alife.set_notify_none</action>
+		</phrase>
+	</phrase_list>
+</dialog>
+]]
+
+-- Dialog 2: reconfigure stock notifications anytime after exchanging contacts.
+local CONFIGURE_DIALOG_XML = [[
+<dialog id="trader_customizer_alife_configure_notifications">
+	<precondition>trader_customizer_alife.can_configure_notifications</precondition>
+	<phrase_list>
+		<phrase id="0">
+			<text>st_trader_customizer_alife_configure_actor</text>
+			<next>1</next>
+		</phrase>
+		<phrase id="1">
+			<text>st_trader_customizer_alife_configure_npc</text>
+			<action>trader_customizer_alife.enter_configure_notification_dialog</action>
+			<next>2</next>
+			<next>3</next>
+			<next>4</next>
+			<next>5</next>
+			<next>6</next>
+		</phrase>
+		<phrase id="2">
+			<text>st_trader_customizer_alife_notify_restock_actor</text>
+			<precondition>trader_customizer_alife.can_select_restocks_only</precondition>
+			<next>12</next>
+		</phrase>
+		<phrase id="3">
+			<text>st_trader_customizer_alife_notify_shipment_actor</text>
+			<precondition>trader_customizer_alife.can_select_shipments_only</precondition>
+			<next>13</next>
+		</phrase>
+		<phrase id="4">
+			<text>st_trader_customizer_alife_notify_both_actor</text>
+			<precondition>trader_customizer_alife.can_select_both</precondition>
+			<next>14</next>
+		</phrase>
+		<phrase id="5">
+			<text>st_trader_customizer_alife_notify_none_actor</text>
+			<precondition>trader_customizer_alife.can_select_none</precondition>
+			<next>15</next>
+		</phrase>
+		<phrase id="6">
+			<text>st_trader_customizer_alife_cancel_actor</text>
+			<action>trader_customizer_alife.leave_notification_dialog</action>
+		</phrase>
+		<phrase id="12">
+			<text>st_trader_customizer_alife_notify_restock_npc</text>
+			<action>trader_customizer_alife.set_notify_restocks_only</action>
+		</phrase>
+		<phrase id="13">
+			<text>st_trader_customizer_alife_notify_shipment_npc</text>
+			<action>trader_customizer_alife.set_notify_shipments_only</action>
+		</phrase>
+		<phrase id="14">
+			<text>st_trader_customizer_alife_notify_both_npc</text>
+			<action>trader_customizer_alife.set_notify_both</action>
+		</phrase>
+		<phrase id="15">
+			<text>st_trader_customizer_alife_notify_none_npc</text>
+			<action>trader_customizer_alife.set_notify_none</action>
+		</phrase>
+	</phrase_list>
+</dialog>
+]]
+
+--- DXML entry point: called by dxml_core while it gathers modxml_ scripts. Registers the xml callback.
+---@return nil
+function on_xml_read()
+	RegisterScriptCallback("on_xml_read", function(xml_file_name, xml_obj)
+		if xml_file_name == DIALOGS_XML_FILE_NAME then
+			xml_obj:insertFromXMLString(EXCHANGE_DIALOG_XML)
+			xml_obj:insertFromXMLString(CONFIGURE_DIALOG_XML)
+		end
+	end)
+end
+
+--- Engine entry point: registers the dialog list callback, only when DXML is present.
+---@return nil
+function on_game_start()
+	if not trader_customizer_utils.is_dxml_installed() then
+		return
+	end
+	RegisterScriptCallback("on_specific_character_dialog_list", function(_, dialog_list)
+		for _, hook_dialog_id in ipairs(TRADER_DIALOG_HOOK_IDS) do
+			if dialog_list:has(hook_dialog_id) then
+				if not dialog_list:has(EXCHANGE_DIALOG_ID) then
+					dialog_list:add(EXCHANGE_DIALOG_ID)
+				end
+				if not dialog_list:has(CONFIGURE_DIALOG_ID) then
+					dialog_list:add(CONFIGURE_DIALOG_ID)
+				end
+				return
+			end
+		end
+	end)
+end

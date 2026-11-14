@@ -1,0 +1,733 @@
+----------------------------------------------------------------------------------------------------
+-- Ellion's TraderQuests: core module.
+-- Settings from MCM (with defaults), logging, the saved quest state, the quest smart choice, squad
+-- helpers, trader messages and the engine hooks. The courier rescue lives in trader_quests_rescue.script
+-- and the route quest in trader_quests_route.script; both are installed from on_game_start here.
+----------------------------------------------------------------------------------------------------
+
+local MOD_LOG_PREFIX = "[TraderQuests]"
+local MCM_PATH_PREFIX = "traders_of_the_zone/trader_quests"
+local SECONDS_PER_HOUR = 3600
+local NEWS_SHOW_MS = 10000
+local SIGHT_RADIUS_METERS = 100
+local SMART_MIN_ACTOR_DISTANCE_METERS = 100
+local FALLBACK_TRADER_ICON = "ui_iconsTotal_grouping"
+local FALLBACK_TRADER_NAME_ID = "st_trader_quests_trader_fallback"
+local FALLBACK_PART_NAME_ID = "st_trader_quests_part_fallback"
+local ORPHAN_SWEEP_INTERVAL_MS = 5000
+local MORNING_REMINDER_HOUR = 7
+
+---Stalker squad sections used as hostile groups by both quests. Each entry is checked with ini_sys:section_exist before use.
+HOSTILE_STALKER_SECTIONS = {
+	"bandit_sim_squad_advanced",
+	"renegade_sim_squad_advanced",
+	"merc_sim_squad_advanced",
+}
+
+--Levels where quest squads are never placed. Same list as the vanilla assault and agent rescue tasks, plus l05_bar.
+local BLACKLISTED_LEVEL_NAMES = {
+	-- North
+	["l13_generators"] = true,
+	["l12_stancia_2"] = true,
+	["l12_stancia"] = true,
+	["l11_pripyat"] = true,
+	["l10_radar"] = true,
+	["l11_hospital"] = true,
+	["l05_bar"] = true,
+	-- Underground
+	["jupiter_underground"] = true,
+	["labx8"] = true,
+	["l03u_agr_underground"] = true,
+	["l04u_labx18"] = true,
+	["l08u_brainlab"] = true,
+	["l10u_bunker"] = true,
+	["l12u_control_monolith"] = true,
+	["l12u_sarcofag"] = true,
+	["l13u_warlab"] = true,
+	["fake_start"] = true,
+}
+
+---Quest state saved under m_data.trader_quests. Plain tables and ids only, never game objects.
+---@class TraderQuestsState
+---@field rescue_record TraderQuestsRescueRecord|nil the active courier rescue, nil when none
+---@field route_record TraderQuestsRouteRecord|nil the active route quest, nil when none
+---@field cooldown_started_at TraderQuestsGameTime|nil game time when the last quest started
+---@field limited_stock table<integer, TraderQuestsLimitedStock> trader id -> limited stock entry
+---@field hold_trader_ids table<integer, boolean> trader ids that a rescue has placed a part hold with
+
+---Saved game time, a plain copy of a game CTime.
+---@class TraderQuestsGameTime
+---@field Y integer year
+---@field M integer month
+---@field D integer day
+---@field h integer hour
+---@field m integer minute
+---@field s integer second
+---@field ms integer millisecond
+
+---Limited stock of one trader after a route quest failed.
+---@class TraderQuestsLimitedStock
+---@field started_at TraderQuestsGameTime game time when the limit started
+---@field duration_hours number how long the limit lasts
+
+---Quest state, shared with trader_quests_rescue.script and trader_quests_route.script.
+---Read it as trader_quests.quest_state. The table itself is kept for the whole session; load_state only replaces its fields.
+quest_state = {
+	rescue_record = nil,
+	route_record = nil,
+	cooldown_started_at = nil,
+	limited_stock = {},
+	hold_trader_ids = {},
+}
+
+local settings = {}
+local hooks_installed = false
+local section_exists_cache = {}
+local last_orphan_sweep_ms = nil
+local mcm_read_warning_logged = false
+
+---Walks an MCM group list and records the default and the MCM key path of every option, nested groups included.
+---@param option_groups table[] MCM "gr" list of a menu or a page
+---@param page_id string|nil id of the page the groups belong to, nil at the top level
+---@param defaults_table table<string, boolean|number> receives option id -> default value
+---@param key_paths_table table<string, string> receives option id -> MCM key path
+---@return nil
+local function walk_option_groups(option_groups, page_id, defaults_table, key_paths_table)
+	for _, option in ipairs(option_groups) do
+		if option.gr then
+			walk_option_groups(option.gr, page_id or option.id, defaults_table, key_paths_table)
+		end
+		if option.def ~= nil then
+			defaults_table[option.id] = option.def
+			key_paths_table[option.id] = MCM_PATH_PREFIX .. "/" .. tostring(page_id) .. "/" .. option.id
+		end
+	end
+end
+
+---Builds the settings: the MCM defaults, overridden by the MCM values when MCM is installed.
+---A failed MCM read keeps the default for that option and logs one warning per session.
+---@return table<string, boolean|number> new_settings settings keyed by option id
+local function load_settings()
+	local defaults_table = {}
+	local key_paths_table = {}
+	local mcm_module = trader_quests_mcm
+	if mcm_module and mcm_module.op and mcm_module.op.gr then
+		walk_option_groups(mcm_module.op.gr, nil, defaults_table, key_paths_table)
+	end
+	local new_settings = {}
+	for option_id, default_value in pairs(defaults_table) do
+		new_settings[option_id] = default_value
+	end
+	if ui_mcm then
+		for option_id, key_path in pairs(key_paths_table) do
+			local read_succeeded, option_value = pcall(ui_mcm.get, key_path)
+			if read_succeeded then
+				if option_value ~= nil then
+					new_settings[option_id] = option_value
+				end
+			elseif not mcm_read_warning_logged then
+				mcm_read_warning_logged = true
+				log_warning("MCM read of %s failed, using the defaults for failed options: %s", key_path, option_value)
+			end
+		end
+	end
+	return new_settings
+end
+
+---Formats a message from a string.format template. Values are converted with tostring first. A failed format returns the raw template with the values appended.
+---@param format_text string string.format template with %s placeholders
+---@param ... any values for the template
+---@return string message the formatted message
+local function format_message(format_text, ...)
+	local argument_count = select("#", ...)
+	local text_arguments = {}
+	for argument_index = 1, argument_count do
+		text_arguments[argument_index] = tostring((select(argument_index, ...)))
+	end
+	local format_ok, formatted_text = pcall(string.format, format_text, unpack(text_arguments, 1, argument_count))
+	if format_ok then
+		return formatted_text
+	end
+	return table.concat({ tostring(format_text), unpack(text_arguments, 1, argument_count) }, " ")
+end
+
+---Prints one line with the mod prefix and a severity marker. The message is built here and printed without format arguments.
+---@param severity_marker string " " for information, " ~ " for warnings, " ! " for errors
+---@param format_text string string.format template
+---@param ... any values for the template
+---@return nil
+local function print_log_line(severity_marker, format_text, ...)
+	printf(MOD_LOG_PREFIX .. severity_marker .. format_message(format_text, ...))
+end
+
+---Prints an information line.
+---@param format_text string string.format template
+---@param ... any values for the template
+---@return nil
+function log_info(format_text, ...)
+	print_log_line(" ", format_text, ...)
+end
+
+---Prints a warning line, used for fallbacks and skipped quests.
+---@param format_text string string.format template
+---@param ... any values for the template
+---@return nil
+function log_warning(format_text, ...)
+	print_log_line(" ~ ", format_text, ...)
+end
+
+---Prints an error line, used for failures that were caught.
+---@param format_text string string.format template
+---@param ... any values for the template
+---@return nil
+function log_error(format_text, ...)
+	print_log_line(" ! ", format_text, ...)
+end
+
+---Prints a trace line. Printed only while the MCM debug option is on.
+---@param format_text string string.format template
+---@param ... any values for the template
+---@return nil
+function log_debug(format_text, ...)
+	if settings.debug_mode == true then
+		print_log_line(" ", format_text, ...)
+	end
+end
+
+---Returns the current value of a setting: the MCM value when MCM is installed, otherwise the MCM default.
+---@param setting_id string setting id, e.g. "rescue_chance"
+---@return any setting_value value of the setting, nil for an unknown id
+function get_setting(setting_id)
+	return settings[setting_id]
+end
+
+---Formats a translated string id with values, e.g. format_translated("st_x", "Bob"). Built with string.format; a failed format returns the raw text.
+---@param string_id string text id, may contain %s placeholders
+---@param ... any values for the placeholders
+---@return string text the formatted text
+function format_translated(string_id, ...)
+	return format_message(game.translate_string(string_id), ...)
+end
+
+---Returns the translated display name of an item section, or the fallback name when it has none.
+---@param item_section string|nil section of the item
+---@return string display_name translated name
+function get_item_display_name(item_section)
+	local inv_name = nil
+	if item_section and ini_sys:section_exist(item_section) then
+		inv_name = ini_sys:r_string_ex(item_section, "inv_name")
+	end
+	if inv_name then
+		return game.translate_string(inv_name)
+	end
+	return game.translate_string(FALLBACK_PART_NAME_ID)
+end
+
+---Converts a game CTime to a plain table that is safe to save.
+---@param game_time userdata CTime of the game
+---@return TraderQuestsGameTime time_table plain copy of the time
+local function game_time_to_table(game_time)
+	local year, month, day, hour, minute, second, millisecond = game_time:get()
+	return { Y = year, M = month, D = day, h = hour, m = minute, s = second, ms = millisecond }
+end
+
+---Converts a saved time table back to a game CTime. Ported from the TraderRequests time helpers.
+---@param time_table TraderQuestsGameTime saved time
+---@return userdata game_time CTime of the game
+local function table_to_game_time(time_table)
+	local game_time = game.CTime()
+	game_time:set(time_table.Y, time_table.M, time_table.D, time_table.h, time_table.m, time_table.s, time_table.ms)
+	return game_time
+end
+
+---Returns the current game time as a saved time table.
+---@return TraderQuestsGameTime now_time the current game time
+function now_as_table()
+	return game_time_to_table(game.get_game_time())
+end
+
+---Returns the game seconds elapsed since a saved time. Negative when the saved time is in the future.
+---@param time_table TraderQuestsGameTime saved time
+---@return number elapsed_seconds game seconds since the saved time
+function seconds_since(time_table)
+	return game.get_game_time():diffSec(table_to_game_time(time_table))
+end
+
+---Returns the current game day as one integer, year * 10000 + month * 100 + day, e.g. 20261105.
+---@return integer day_key the current game day
+function get_game_day_key()
+	local year, month, day = game.get_game_time():get()
+	return year * 10000 + month * 100 + day
+end
+
+---Returns true when a quest's morning reminder is due: the game hour is MORNING_REMINDER_HOUR or later and the record has not reminded on the current game day yet.
+---@param record TraderQuestsRescueRecord|TraderQuestsRouteRecord quest record with last_reminder_day
+---@return boolean reminder_due true when the reminder should be sent now
+function is_morning_reminder_due(record)
+	local _, _, _, current_hour = game.get_game_time():get()
+	return current_hour >= MORNING_REMINDER_HOUR and record.last_reminder_day ~= get_game_day_key()
+end
+
+---Returns true when a character is alive. A missing server object or a failed read counts as not alive.
+---@param character_id integer game object id of the character
+---@return boolean is_alive true when the character is alive
+function is_character_alive(character_id)
+	local server_object = alife_object(character_id)
+	if server_object == nil then
+		return false
+	end
+	---Reads the alive flag of the server object. Only called through pcall.
+	---@return boolean alive_flag true when the server object is alive
+	local function read_alive_flag()
+		return server_object:alive()
+	end
+	local read_ok, alive_flag = pcall(read_alive_flag)
+	return read_ok and alive_flag == true
+end
+
+---Returns true when a task is neither in the task manager nor in the actor's PDA.
+---@param task_id string task id, e.g. trader_quests_courier_rescue
+---@return boolean is_free true when the task can be given now
+function is_task_free(task_id)
+	local task_manager_object = task_manager.get_task_manager()
+	if task_manager_object.task_info[task_id] ~= nil then
+		return false
+	end
+	if db.actor and db.actor:get_task(task_id, true) ~= nil then
+		return false
+	end
+	return true
+end
+
+---Returns true while the shared cooldown after a quest start is running.
+---@return boolean cooldown_active true while no new quest may start
+function is_cooldown_active()
+	if quest_state.cooldown_started_at == nil then
+		return false
+	end
+	local cooldown_hours = tonumber(settings.quest_cooldown_hours) or 0
+	return seconds_since(quest_state.cooldown_started_at) < cooldown_hours * SECONDS_PER_HOUR
+end
+
+---Starts the shared cooldown. Called when a quest starts.
+---@return nil
+function start_cooldown()
+	quest_state.cooldown_started_at = now_as_table()
+end
+
+---Returns the name of the level of a game vertex, nil when it can't be read.
+---@param game_vertex_id integer game vertex id
+---@return string|nil level_name engine name of the level
+function level_name_of_vertex(game_vertex_id)
+	if game_vertex_id == nil then
+		return nil
+	end
+	---Reads the level name of the vertex. Only called through pcall.
+	---@return string level_name engine name of the level
+	local function read_level_name()
+		return alife():level_name(game_graph():vertex(game_vertex_id):level_id())
+	end
+	local read_ok, level_name = pcall(read_level_name)
+	if read_ok then
+		return level_name
+	end
+	return nil
+end
+
+---Returns the display name and icon of a stalker or trader server object, with fallbacks when they can't be read.
+---@param server_object any server object of a stalker or trader, nil when missing
+---@param fallback_name string name used when the object has no readable name
+---@param fallback_icon string icon used when the object has no readable icon
+---@return string display_name the character name
+---@return string display_icon the icon name
+function read_character_display(server_object, fallback_name, fallback_icon)
+	if server_object == nil then
+		return fallback_name, fallback_icon
+	end
+	---Reads the character name and icon of the server object. Only called through pcall, the methods exist on stalker server objects only.
+	---@return string|nil char_name character name of the object
+	---@return string|nil char_icon icon name of the object
+	local function read_name_and_icon()
+		return server_object:character_name(), server_object:character_icon()
+	end
+	local read_ok, char_name, char_icon = pcall(read_name_and_icon)
+	if not read_ok then
+		return fallback_name, fallback_icon
+	end
+	local display_name = fallback_name
+	if char_name ~= nil and char_name ~= "" then
+		display_name = char_name
+	end
+	local display_icon = fallback_icon
+	if char_icon ~= nil and char_icon ~= "" then
+		display_icon = char_icon
+	end
+	return display_name, display_icon
+end
+
+---Shows a message from a trader, courier or other character: as talk when the actor is talking, otherwise as news.
+---@param caption_text string name shown above the message
+---@param message_text string message text
+---@param icon_name string icon name of the speaker
+---@return nil
+function send_quest_message(caption_text, message_text, icon_name)
+	if db.actor == nil then
+		return
+	end
+	if db.actor:is_talking() then
+		db.actor:give_talk_message2(caption_text, message_text, icon_name or FALLBACK_TRADER_ICON, "iconed_answer_item")
+	else
+		db.actor:give_game_news(caption_text, message_text, icon_name or FALLBACK_TRADER_ICON, 0, NEWS_SHOW_MS)
+	end
+end
+
+---Keeps the sections that exist, checking each name once (negative results are cached too).
+---@param section_names string[] section names to check
+---@return string[] existing_sections the names of the sections that exist, in the same order
+function filter_existing_sections(section_names)
+	local existing_sections = {}
+	for _, section_name in ipairs(section_names) do
+		local cached_exists = section_exists_cache[section_name]
+		if cached_exists == nil then
+			cached_exists = ini_sys:section_exist(section_name) and true or false
+			section_exists_cache[section_name] = cached_exists
+		end
+		if cached_exists then
+			existing_sections[#existing_sections + 1] = section_name
+		end
+	end
+	return existing_sections
+end
+
+---Scores a candidate smart: the graph distance from the actor to the smart plus, when the trader is known, from the smart to the trader.
+---@param smart_object any server smart terrain object
+---@param trader_server any server object of the trader
+---@return number score smaller is nearer
+local function smart_distance_score(smart_object, trader_server)
+	local actor_to_smart = utils_obj.graph_distance(db.actor:game_vertex_id(), smart_object.m_game_vertex_id)
+	local smart_to_trader = utils_obj.graph_distance(smart_object.m_game_vertex_id, trader_server.m_game_vertex_id)
+	return actor_to_smart + smart_to_trader
+end
+
+---Picks the smart terrain for a quest squad. It must be available, not a base smart, not on a blacklisted level, on the trader's level or on the actor's level or a linked level, and more than 100 m from the actor when on the actor's level. The nearest one by score wins. Runs only when a quest triggers.
+---@param trader_id integer game object id of the trader, may be offline
+---@return any smart_object server smart terrain object, nil when no smart qualifies
+function choose_quest_smart(trader_id)
+	local trader_server = alife_object(trader_id)
+	if trader_server == nil or db.actor == nil then
+		return nil
+	end
+	local sim = alife()
+	local actor_server = sim:actor()
+	local actor_position = db.actor:position()
+	local graph = game_graph()
+	local best_smart_object = nil
+	local best_score = nil
+	for smart_name, smart_object in pairs(SIMBOARD.smarts_by_names) do
+		if smart_object ~= nil and simulation_objects.available_by_id[smart_object.id] == true and not simulation_objects.base_smarts[smart_name] then
+			local level_name = sim:level_name(graph:vertex(smart_object.m_game_vertex_id):level_id())
+			if not BLACKLISTED_LEVEL_NAMES[level_name] then
+				local on_actor_level = simulation_objects.is_on_the_same_level(smart_object, actor_server)
+				local on_trader_level = simulation_objects.is_on_the_same_level(smart_object, trader_server)
+				local near_actor_level = on_actor_level or simulation_objects.is_on_the_nearby_level(smart_object, actor_server)
+				local far_enough = (not on_actor_level) or smart_object.position:distance_to(actor_position) > SMART_MIN_ACTOR_DISTANCE_METERS
+				if (on_trader_level or near_actor_level) and far_enough then
+					local score = smart_distance_score(smart_object, trader_server)
+					if best_score == nil or score < best_score then
+						best_score = score
+						best_smart_object = smart_object
+					end
+				end
+			end
+		end
+	end
+	return best_smart_object
+end
+
+---Returns the id of the first member of a squad, nil when the squad has no members.
+---@param squad_server any server squad object
+---@return integer|nil member_id game object id of the first member
+function first_member_id(squad_server)
+	for squad_member in squad_server:squad_members() do
+		return squad_member.id
+	end
+	return nil
+end
+
+---Pins a quest squad: it stays at its smart (scripted target), its stay time is set and offline combat leaves it alone.
+---@param squad_server any server squad object
+---@param smart_name string name of the quest smart terrain
+---@return nil
+function pin_squad_to_quest(squad_server, smart_name)
+	squad_server.scripted_target = smart_name
+	squad_server.stay_time = game.get_game_time()
+	sim_offline_combat.task_squads[squad_server.id] = true
+end
+
+---Returns the live server object of a quest squad by id. A released id can be reused by an unrelated object, so the object must also be a group squad of the expected section.
+---@param squad_id integer|nil server id of the squad, nil gives nil
+---@param expected_section string section the squad was spawned with
+---@return any squad_server server squad object, nil when missing or not the expected squad
+function find_quest_squad(squad_id, expected_section)
+	if squad_id == nil then
+		return nil
+	end
+	local squad_server = alife_object(squad_id)
+	if squad_server == nil then
+		return nil
+	end
+	if squad_server:clsid() ~= clsid.online_offline_group_s then
+		return nil
+	end
+	if squad_server:section_name() ~= expected_section then
+		return nil
+	end
+	return squad_server
+end
+
+---Removes the offline combat pin of a quest squad. The pin entry is always cleared; the scripted target is cleared too when the squad still exists, so it no longer stays at its smart.
+---@param squad_id integer|nil server id of the squad, nil does nothing
+---@param expected_section string section the squad was spawned with
+---@return nil
+function unpin_squad_from_quest(squad_id, expected_section)
+	if squad_id == nil then
+		return
+	end
+	sim_offline_combat.task_squads[squad_id] = nil
+	local squad_server = find_quest_squad(squad_id, expected_section)
+	if squad_server then
+		squad_server.scripted_target = nil
+	end
+end
+
+---Removes a leftover quest squad unless the actor is near it. A squad is near when one of its members is online within 100 m of the actor. Only a squad of the expected section is ever removed.
+---@param squad_id integer|nil server id of the squad, nil does nothing
+---@param expected_section string section the squad was spawned with
+---@return nil
+function remove_squad_if_out_of_sight(squad_id, expected_section)
+	local squad_server = find_quest_squad(squad_id, expected_section)
+	if squad_server == nil then
+		return
+	end
+	local actor_position = db.actor and db.actor:position()
+	local squad_in_sight = false
+	if actor_position then
+		for squad_member in squad_server:squad_members() do
+			local member_object = level.object_by_id(squad_member.id)
+			if member_object and member_object:position():distance_to(actor_position) <= SIGHT_RADIUS_METERS then
+				squad_in_sight = true
+				break
+			end
+		end
+	end
+	if not squad_in_sight then
+		SIMBOARD:remove_squad(squad_server)
+	end
+end
+
+---Records a limited stock for a trader: its shipments are trimmed by the route quest's limited_stock_percent until the time runs out.
+---@param trader_id integer game object id of the trader
+---@param duration_hours number how long the limit lasts
+---@return nil
+function set_limited_stock(trader_id, duration_hours)
+	quest_state.limited_stock[trader_id] = { started_at = now_as_table(), duration_hours = duration_hours }
+end
+
+---Returns true while a trader has limited stock. Expired entries of all traders are removed on the way.
+---@param trader_id integer game object id of the trader
+---@return boolean limited_now true while the trader's stock is limited
+function is_limited_stock_active(trader_id)
+	local active_for_trader = false
+	for limited_trader_id, limited_entry in pairs(quest_state.limited_stock) do
+		if seconds_since(limited_entry.started_at) < limited_entry.duration_hours * SECONDS_PER_HOUR then
+			if limited_trader_id == trader_id then
+				active_for_trader = true
+			end
+		else
+			quest_state.limited_stock[limited_trader_id] = nil
+		end
+	end
+	return active_for_trader
+end
+
+---Returns true while a courier rescue is active.
+---@return boolean rescue_active true when a rescue record exists
+function is_rescue_active()
+	return quest_state.rescue_record ~= nil
+end
+
+---Returns true while a route quest is active.
+---@return boolean route_active true when a route record exists
+function is_route_active()
+	return quest_state.route_record ~= nil
+end
+
+---Writes the quest state into the saved game data. Plain tables and ids only.
+---@param save_data table save data table (m_data) of the game
+---@return nil
+local function write_saved_state(save_data)
+	save_data.trader_quests = {
+		rescue_record = quest_state.rescue_record,
+		route_record = quest_state.route_record,
+		cooldown_started_at = quest_state.cooldown_started_at,
+		limited_stock = quest_state.limited_stock,
+		hold_trader_ids = quest_state.hold_trader_ids,
+	}
+end
+
+---Reads the quest state from the saved game data into quest_state. Missing data gives an empty state.
+---@param save_data table save data table (m_data) of the game
+---@return nil
+local function read_saved_state(save_data)
+	local saved_state = save_data and save_data.trader_quests
+	quest_state.rescue_record = nil
+	quest_state.route_record = nil
+	quest_state.cooldown_started_at = nil
+	quest_state.limited_stock = {}
+	quest_state.hold_trader_ids = {}
+	if type(saved_state) ~= "table" then
+		return
+	end
+	if type(saved_state.rescue_record) == "table" then
+		quest_state.rescue_record = saved_state.rescue_record
+	end
+	if type(saved_state.route_record) == "table" then
+		quest_state.route_record = saved_state.route_record
+	end
+	if type(saved_state.cooldown_started_at) == "table" then
+		quest_state.cooldown_started_at = saved_state.cooldown_started_at
+	end
+	if type(saved_state.limited_stock) == "table" then
+		quest_state.limited_stock = saved_state.limited_stock
+	end
+	if type(saved_state.hold_trader_ids) == "table" then
+		quest_state.hold_trader_ids = saved_state.hold_trader_ids
+	end
+end
+
+---Engine callback save_state. The body is pcall-guarded so a failure never breaks the save.
+---@param save_data table save data table (m_data) of the game
+---@return nil
+local function on_save_state(save_data)
+	local save_ok, save_error = pcall(write_saved_state, save_data)
+	if not save_ok then
+		log_error("save failed: %s", tostring(save_error))
+	end
+end
+
+---Engine callback load_state. The body is pcall-guarded.
+---@param save_data table save data table (m_data) of the game
+---@return nil
+local function on_load_state(save_data)
+	local load_ok, load_error = pcall(read_saved_state, save_data)
+	if not load_ok then
+		log_error("load failed: %s", tostring(load_error))
+	end
+end
+
+---Reloads the settings from MCM whenever an option changes.
+---@return nil
+local function on_option_change()
+	settings = load_settings()
+end
+
+---Checks the saved quests against the live game after a load: the rescue and route modules end records whose task is gone and release holds that no rescue owns.
+---@return nil
+local function handle_actor_first_update()
+	settings = load_settings()
+	local rescue_ok, rescue_error = pcall(trader_quests_rescue.validate_after_load)
+	if not rescue_ok then
+		log_error("rescue validation failed: %s", tostring(rescue_error))
+	end
+	local route_ok, route_error = pcall(trader_quests_route.validate_after_load)
+	if not route_ok then
+		log_error("route validation failed: %s", tostring(route_error))
+	end
+end
+
+---Engine callback actor_on_first_update. The body is pcall-guarded.
+---@return nil
+local function on_actor_first_update()
+	local first_update_ok, first_update_error = pcall(handle_actor_first_update)
+	if not first_update_ok then
+		log_error("first update failed: %s", tostring(first_update_error))
+	end
+end
+
+---Runs the orphan sweep of both quests: a record whose PDA task is gone is ended, so a dropped task does not wait for the next trigger. Each quest is pcall-guarded on its own.
+---@return nil
+local function sweep_orphaned_records()
+	local rescue_ok, rescue_error = pcall(trader_quests_rescue.check_orphaned_record)
+	if not rescue_ok then
+		log_error("rescue orphan sweep failed: %s", tostring(rescue_error))
+	end
+	local route_ok, route_error = pcall(trader_quests_route.check_orphaned_record)
+	if not route_ok then
+		log_error("route orphan sweep failed: %s", tostring(route_error))
+	end
+end
+
+---Sends the morning reminder of each quest through its own module. Each quest is pcall-guarded on its own. Only called after the orphan sweep, so an ended quest never reminds.
+---@return nil
+local function send_morning_reminders()
+	local rescue_ok, rescue_error = pcall(trader_quests_rescue.send_morning_reminder)
+	if not rescue_ok then
+		log_error("rescue morning reminder failed: %s", tostring(rescue_error))
+	end
+	local route_ok, route_error = pcall(trader_quests_route.send_morning_reminder)
+	if not route_ok then
+		log_error("route morning reminder failed: %s", tostring(route_error))
+	end
+end
+
+---Runs the orphan sweep when ORPHAN_SWEEP_INTERVAL_MS has passed since the last one, then the morning reminders when the setting is on. Skipped while there is no actor or the mod is off.
+---@return nil
+local function run_orphan_sweep_if_due()
+	if db.actor == nil or not get_setting("enable") then
+		return
+	end
+	local now_ms = time_global()
+	if last_orphan_sweep_ms ~= nil and now_ms - last_orphan_sweep_ms < ORPHAN_SWEEP_INTERVAL_MS then
+		return
+	end
+	last_orphan_sweep_ms = now_ms
+	sweep_orphaned_records()
+	if get_setting("morning_reminders") then
+		send_morning_reminders()
+	end
+end
+
+---Engine callback actor_on_update. The body is pcall-guarded so a failure never reaches the game loop.
+---@return nil
+local function on_actor_update()
+	local update_ok, update_error = pcall(run_orphan_sweep_if_due)
+	if not update_ok then
+		log_error("orphan sweep failed: %s", tostring(update_error))
+	end
+end
+
+---Engine entry point. Loads the settings, installs the courier rescue and the route quest (each one disabled with a log line when its mod is missing) and registers the engine callbacks once.
+---@return nil
+function on_game_start()
+	settings = load_settings()
+	if hooks_installed then
+		return
+	end
+	hooks_installed = true
+	local rescue_ok, rescue_installed = pcall(trader_quests_rescue.install_rescue_hooks)
+	if not rescue_ok then
+		log_error("courier rescue install failed: %s", tostring(rescue_installed))
+		rescue_installed = false
+	end
+	local route_ok, route_installed = pcall(trader_quests_route.install_route_hooks)
+	if not route_ok then
+		log_error("route install failed: %s", tostring(route_installed))
+		route_installed = false
+	end
+	RegisterScriptCallback("save_state", on_save_state)
+	RegisterScriptCallback("load_state", on_load_state)
+	RegisterScriptCallback("actor_on_first_update", on_actor_first_update)
+	RegisterScriptCallback("actor_on_update", on_actor_update)
+	RegisterScriptCallback("on_option_change", on_option_change)
+	log_info("installed: courier rescue %s, route quest %s", rescue_installed and "on" or "off", route_installed and "on" or "off")
+end

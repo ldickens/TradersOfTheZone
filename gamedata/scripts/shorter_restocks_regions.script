@@ -1,0 +1,121 @@
+-- ======================================================================
+-- Ellion's ShorterRestocks: trader lookups (section name, level name, region, exclusion).
+-- Server objects only, never game objects. Part of Ellion's ShorterRestocks.
+-- Reads shorter_restocks.level_regions, shorter_restocks.trader_region_overrides,
+-- shorter_restocks.excluded_trader_sections and shorter_restocks.get_settings() at call time,
+-- and shorter_restocks_utils.log_line / REGION_SETTING_KEYS.
+-- ======================================================================
+
+-- Caches keyed by trader id. A false value is a cached negative result (no server object or no level).
+local trader_section_cache = {}
+local level_name_cache = {}
+
+-- Traders already warned about an unknown level (one warning per trader per session)
+local unknown_level_warned = {}
+
+-- ----------------------------------------------------------------------
+-- Trader lookups (server objects only, never game objects). Cached per trader id.
+-- ----------------------------------------------------------------------
+
+--- Reads the section name of a trader's server object. Called through pcall.
+---@param trader_id integer Game object id of the trader
+---@return string|nil section_name Section name, or nil when there is no server object
+local function read_section_name(trader_id)
+	local server_object = alife_object(trader_id)
+	if not server_object then
+		return nil
+	end
+	return server_object:section_name()
+end
+
+-- internal: used by shorter_restocks_hooks
+--- Returns the section name of a trader, cached per id (a missing object is cached as a negative result).
+---@param trader_id integer Game object id of the trader
+---@return string|nil section_name Section name, or nil when unknown
+function get_trader_section(trader_id)
+	local cached_section = trader_section_cache[trader_id]
+	if cached_section ~= nil then
+		return cached_section or nil
+	end
+	local read_succeeded, section_name = pcall(read_section_name, trader_id)
+	if not read_succeeded then
+		shorter_restocks_utils.log_line("~ [ShorterRestocks] section read failed for id %s: %s", tostring(trader_id), tostring(section_name))
+		return nil
+	end
+	trader_section_cache[trader_id] = section_name or false
+	return section_name
+end
+
+-- internal: used by shorter_restocks_hooks
+--- Builds the "section [id]" label used in log lines.
+---@param trader_id integer Game object id of the trader
+---@return string label
+function trader_label(trader_id)
+	return string.format("%s [%s]", tostring(get_trader_section(trader_id) or "?"), tostring(trader_id))
+end
+
+--- Reads the level name of a trader from its server object. Called through pcall.
+---@param trader_id integer Game object id of the trader
+---@return string|nil level_name Level name, or nil when there is no server object
+local function read_level_name(trader_id)
+	local server_object = alife_object(trader_id)
+	if not server_object then
+		return nil
+	end
+	local game_vertex = game_graph():vertex(server_object.m_game_vertex_id)
+	return alife():level_name(game_vertex:level_id())
+end
+
+--- Returns the level name of a trader, cached per id. A failed read is not cached, so it is retried.
+---@param trader_id integer Game object id of the trader
+---@return string|nil level_name Level name, or nil when unknown
+local function get_level_name(trader_id)
+	local cached_level = level_name_cache[trader_id]
+	if cached_level ~= nil then
+		return cached_level or nil
+	end
+	local read_succeeded, level_name = pcall(read_level_name, trader_id)
+	if not read_succeeded then
+		shorter_restocks_utils.log_line("~ [ShorterRestocks] level read failed for %s: %s", trader_label(trader_id), tostring(level_name))
+		return nil
+	end
+	level_name_cache[trader_id] = level_name or false
+	return level_name
+end
+
+-- internal: used by shorter_restocks_schedule, shorter_restocks.script
+--- Resolves the region of a trader: trader_region_overrides by section, then level_regions by level,
+--- otherwise the unknown_region setting.
+---@param trader_id integer Game object id of the trader
+---@return string region "south", "central" or "north"
+function resolve_trader_region(trader_id)
+	local settings = shorter_restocks.get_settings()
+	local trader_section = get_trader_section(trader_id)
+	local override_region = trader_section and shorter_restocks.trader_region_overrides[trader_section]
+	if override_region and shorter_restocks_utils.REGION_SETTING_KEYS[override_region] then
+		return override_region
+	end
+	local level_name = get_level_name(trader_id)
+	local level_region = level_name and shorter_restocks.level_regions[level_name]
+	if level_region and shorter_restocks_utils.REGION_SETTING_KEYS[level_region] then
+		return level_region
+	end
+	if not unknown_level_warned[trader_id] then
+		unknown_level_warned[trader_id] = true
+		shorter_restocks_utils.log_line(
+			"~ [ShorterRestocks] %s has no region for level %s; using unknown_region %s",
+			trader_label(trader_id),
+			tostring(level_name),
+			tostring(settings.unknown_region)
+		)
+	end
+	return settings.unknown_region
+end
+
+-- internal: used by shorter_restocks_hooks
+--- Returns true when the trader is excluded by excluded_trader_sections.
+---@param trader_section string|nil Section name of the trader
+---@return boolean excluded True when the section is excluded
+function is_section_excluded(trader_section)
+	return trader_section ~= nil and shorter_restocks.excluded_trader_sections[trader_section] == true
+end

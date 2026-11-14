@@ -1,0 +1,24 @@
+; Ellion's TraderQuests: the two quest task sections. The functors are defined in
+; trader_quests_rescue.script and trader_quests_route.script. The task manager includes every tm_*.ltx.
+
+[trader_quests_courier_rescue]
+icon = ui_pda2_mtask_overlay
+storyline = false
+prior = 100
+title = st_trader_quests_rescue_name
+descr = st_trader_quests_rescue_descr
+job_descr = st_trader_quests_rescue_job
+task_complete_descr = st_trader_quests_rescue_complete
+target_functor = trader_quests_courier_target
+status_functor = trader_quests_courier_status
+
+[trader_quests_route_clear]
+icon = ui_pda2_mtask_overlay
+storyline = false
+prior = 100
+title = st_trader_quests_route_name
+descr = st_trader_quests_route_descr
+job_descr = st_trader_quests_route_job
+task_complete_descr = st_trader_quests_route_complete
+target_functor = trader_quests_route_target
+status_functor = trader_quests_route_status

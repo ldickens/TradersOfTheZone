@@ -1,0 +1,157 @@
+-- ======================================================================
+-- Ellion's TraderCustomizer: item classification by section (group keys, ammo tiers, costs).
+-- Part of Ellion's TraderCustomizer. Results are cached per section. The public classify_override
+-- and ammo_whitelist tables stay in trader_customizer.script and are read at call time.
+-- ======================================================================
+
+-- Classification lookup sets
+local EXPLOSIVE_SET =
+	{ G_F1 = true, G_F1_S = true, G_RGD5 = true, G_RGD5_S = true, S_M209 = true, S_VOG25 = true, S_OG7B = true }
+local HANDGUN_SET = { w_pistol = true, WP_HPSA = true, WP_PM = true, WP_USP45 = true }
+local FOOD_KIND = { i_drink = true, i_food = true, i_mutant_cooked = true }
+local REPAIR_KIND = { i_repair = true, i_tool = true, i_kit = true }
+local REPAIR_IGNORE = { bolts_pack = true, box_matches = true, matches = true, charcoal = true }
+local ATTACH_IGNORE = { bolt = true, bolt_bullet = true }
+local BELT_KIND = "i_attach"
+
+-- Ammo tier lookups. Plain string checks only: a modded section that is not installed is
+-- simply absent from these sets, which is harmless (nothing is required or hard-referenced).
+local AMMO_AP_SET = { ["ammo_7.62x54_7h14"] = true, ["ammo_5.7x28_ss190"] = true }
+local AMMO_SPECIAL_SET = {
+	ammo_12x76_bull = true,
+	ammo_12x76_dart = true,
+	ammo_magnum_300 = true,
+	ammo_50_bmg = true,
+	ammo_gauss = true,
+	ammo_gauss_cardan = true,
+	ammo_23x75_barrikada = true,
+	ammo_338_federal = true,
+}
+local AMMO_DUMMY_PREFIXES = { "ammo_knife", "ammo_batteries" }
+local AMMO_DUMMY_EXACT = { ammo_binoc = true, ammo_dyno = true }
+local AMMO_DUMMY_SUFFIX = "_heli"
+local AMMO_VERYBAD_SUFFIX = "_verybad"
+local AMMO_BAD_SUFFIX = "_bad"
+local AMMO_SELF_SUFFIX = "_self"
+local AMMO_AP_SUFFIX = "_ap"
+local AMMO_SPECIAL_MIN_TIER = 5
+
+-- ----------------------------------------------------------------------
+-- Classification (by section, cached forever)
+-- ----------------------------------------------------------------------
+local class_cache = {} -- section -> group key, "quest", an ammo tier group, or false
+local cost_cache = {} -- section -> cost
+
+--- Picks the ammo tier group of an ammo section. Bad and verybad variants share their base round's tier. Whitelisted base rounds (ammo_whitelist) are ungrouped.
+---@param section string Ammo section name
+---@return "ammo_basic"|"ammo_ap"|"ammo_special"|false group_key Ammo tier group, or false for dummy, whitelisted and non-weapon ammo (never filtered by groups)
+local function classify_ammo_tier(section)
+	local section_lower = string.lower(section)
+	for _, dummy_prefix in ipairs(AMMO_DUMMY_PREFIXES) do
+		if trader_customizer_utils.has_prefix(section_lower, dummy_prefix) then
+			return false
+		end
+	end
+	if AMMO_DUMMY_EXACT[section_lower] or trader_customizer_utils.has_suffix(section_lower, AMMO_DUMMY_SUFFIX) then
+		return false
+	end
+
+	-- quality suffix first (verybad before bad), then the _self variant suffix
+	local base_section = section_lower
+	if trader_customizer_utils.has_suffix(base_section, AMMO_VERYBAD_SUFFIX) then
+		base_section = trader_customizer_utils.strip_suffix(base_section, AMMO_VERYBAD_SUFFIX)
+	elseif trader_customizer_utils.has_suffix(base_section, AMMO_BAD_SUFFIX) then
+		base_section = trader_customizer_utils.strip_suffix(base_section, AMMO_BAD_SUFFIX)
+	end
+	base_section = trader_customizer_utils.strip_suffix(base_section, AMMO_SELF_SUFFIX)
+
+	-- whitelisted rounds are ungrouped; the _self strip above means handmade ammo_12x70_buck_self is whitelisted too
+	if trader_customizer.ammo_whitelist[base_section] then
+		return false
+	end
+
+	if trader_customizer_utils.has_suffix(base_section, AMMO_AP_SUFFIX) or AMMO_AP_SET[base_section] then
+		return "ammo_ap"
+	end
+	if AMMO_SPECIAL_SET[base_section] then
+		return "ammo_special"
+	end
+
+	-- modded or unknown ammo: read the tier from the base section when it exists, else from the section itself
+	local tier_section = section
+	if ini_sys:section_exist(base_section) then
+		tier_section = base_section
+	end
+	local tier_value = tonumber(SYS_GetParam(2, tier_section, "tier", 1)) or 1
+	if tier_value >= AMMO_SPECIAL_MIN_TIER then
+		return "ammo_special"
+	end
+	return "ammo_basic"
+end
+
+-- item is only needed on a cache miss
+--- Returns the cached group key for a section, classifying it on a cache miss.
+---@param item game_object|nil Live item, only needed on a cache miss
+---@param section string Item section name
+---@return string|false group_key Group key (ammo groups included), "quest", or false when ungrouped
+function classify(item, section)
+	local group_key = class_cache[section]
+	if group_key ~= nil then
+		return group_key
+	end
+	if trader_customizer.classify_override[section] ~= nil then
+		group_key = trader_customizer.classify_override[section]
+	elseif IsItem("quest", section) then
+		group_key = "quest"
+	elseif SYS_GetParam(1, section, "is_mag", false) == true then
+		group_key = trader_customizer_utils.mags_active() and "mags" or false
+	else
+		local item_kind = SYS_GetParam(0, section, "kind", "")
+		local item_class = SYS_GetParam(0, section, "class", "")
+		if EXPLOSIVE_SET[item_class] or EXPLOSIVE_SET[item_kind] then
+			group_key = "explosives"
+		elseif IsAmmo(item) then
+			group_key = classify_ammo_tier(section)
+		elseif IsWeapon(item) then
+			if IsItem("fake_ammo_wpn", section) then
+				group_key = "knives"
+			elseif HANDGUN_SET[item_kind] or HANDGUN_SET[item_class] then
+				group_key = "handguns"
+			else
+				group_key = "guns"
+			end
+		elseif IsHeadgear(item) then
+			group_key = "helmets"
+		elseif IsOutfit(item) then
+			group_key = "outfits"
+		elseif item_kind == "i_backpack" then
+			group_key = "backpacks"
+		elseif item_kind == BELT_KIND then
+			group_key = "belt"
+		elseif item_kind == "w_misc" and not ATTACH_IGNORE[section] then
+			group_key = "attachments"
+		elseif FOOD_KIND[item_kind] then
+			group_key = "food"
+		elseif item_kind == "i_medical" then
+			group_key = "medical"
+		elseif REPAIR_KIND[item_kind] and not REPAIR_IGNORE[section] then
+			group_key = "repair"
+		else
+			group_key = false
+		end
+	end
+	class_cache[section] = group_key
+	return group_key
+end
+
+--- Returns the cost of a section (cached).
+---@param section string Item section name
+---@return number cost Section cost, 1 when missing or not a number
+function section_cost(section)
+	local cost = cost_cache[section]
+	if cost == nil then
+		cost = tonumber(SYS_GetParam(2, section, "cost", 1)) or 1
+		cost_cache[section] = cost
+	end
+	return cost
+end

@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="windows-1251"?>
+
+<string_table>
+
+	<string id="ui_mcm_menu_ellion_trader_banking">
+		<text>Banking</text>
+	</string>
+	<string id="ui_mcm_menu_depletion">
+		<text>Stash depletion</text>
+	</string>
+	<string id="ui_mcm_ellion_trader_banking_title">
+		<text>Trader Banking</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_depletion_enabled">
+		<text>Stash depletion</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_depletion_enabled_desc">
+		<text>Lets stashes lose items over time. Off means no stash is robbed. Banks are never robbed.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_stash_chance_percent">
+		<text>Stash theft chance</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_stash_chance_percent_desc">
+		<text>Chance in percent of a theft for each 6 in-game hours a stash went unopened. Each theft takes up to the theft weight cap (default 50 kg), most valuable items first.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_backpack_chance_percent">
+		<text>Backpack stash theft chance</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_backpack_chance_percent_desc">
+		<text>Chance in percent of a theft for each 6 in-game hours, for backpack stashes made from your own backpack. These use this lower chance. Each theft takes up to the theft weight cap (default 50 kg), most valuable items first.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_theft_budget_kg">
+		<text>Theft weight cap</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_theft_budget_kg_desc">
+		<text>Most weight in kg that one theft takes from a stash, most valuable items first. Default 50 kg.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_heavy_item_chance_percent">
+		<text>Heavy item theft chance</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_heavy_item_chance_percent_desc">
+		<text>Chance in percent that an item heavier than the theft weight cap is stolen alone in a theft. The chance is this value times the cap divided by the item weight, so heavier items are less likely. Default 50.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_heavy_item_min_chance_percent">
+		<text>Heavy item minimum chance</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_heavy_item_min_chance_percent_desc">
+		<text>Lowest chance in percent for a heavy item theft, however heavy the item is. Default 5.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_workshop_safe">
+		<text>Keep workshop storage safe</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_workshop_safe_desc">
+		<text>Keeps the storage of Hideout Furniture workshops safe from stash depletion. Banks are never robbed either way.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_placeable_safe">
+		<text>Keep placed Hideout Furniture stashes safe</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_placeable_safe_desc">
+		<text>Keeps stashes placed with Hideout Furniture safe from stash depletion. Off means they are at risk. The workshop storage has its own option, Keep workshop storage safe.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_debug_logging">
+		<text>Debug logging</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_debug_logging_desc">
+		<text>Prints a trace line for every stash roll. Theft lines are always printed.</text>
+	</string>
+
+</string_table>

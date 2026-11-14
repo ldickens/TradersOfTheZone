@@ -1,0 +1,11 @@
+; Ellion Trader Banking: hidden shipment box section.
+; One shipment box per bank trader, created by ellion_trader_banking_courier.script when the Shipments pane opens for the first time,
+; and kept separate from the bank box. Like the bank box, it must not set placeable_type, so it does not count against the Hideout Furniture cap.
+; Stash depletion never robs it (protected_stash_sections, set in on_game_start by the courier script).
+; Requires DLTX support (mod_system_*.ltx).
+
+[ellion_shipment_box]:hidden_box
+
+; One transit box per sent shipment. Created at the shipment box when the shipment is sent, then teleported to the destination trader's level.
+; Same rules as the shipment box. Protected from stash depletion by the courier script (protected_stash_sections).
+[ellion_transit_box]:hidden_box
