@@ -2,28 +2,28 @@
 <string_table>
 
 	<string id="st_ellion_trader_banking_dialog_actor">
-		<text>I'd like to use my bank.</text>
+		<text>Let me see my stash.</text>
 	</string>
 	<string id="st_ellion_trader_banking_dialog_npc">
 		<text>Sure. Your things are where you left them.</text>
 	</string>
 	<string id="st_ellion_trader_banking_full">
-		<text>This bank is full. Capacity: %s kg.</text>
+		<text>This stash is full. Capacity: %s kg.</text>
 	</string>
 	<string id="st_ellion_trader_banking_buy_request_actor">
-		<text>I'd like to open a bank with you.</text>
+		<text>Can you keep a stash for me?</text>
 	</string>
 	<string id="st_ellion_trader_banking_buy_offer_npc">
-		<text>It will cost you %s RU to open a bank box here, with %s kg of space. Do you still want this deal?</text>
+		<text>It will cost you %s RU to keep a stash here, with %s kg of space. Do you still want this deal?</text>
 	</string>
 	<string id="st_ellion_trader_banking_buy_npc">
-		<text>Deal. I'll keep space for you.</text>
+		<text>Deal. I'll keep space for you. Don't worry, no one will get their hands on anything.</text>
 	</string>
 	<string id="st_ellion_trader_banking_upgrade_request_actor">
-		<text>I need more room in my bank.</text>
+		<text>I need more room in my stash.</text>
 	</string>
 	<string id="st_ellion_trader_banking_upgrade_offer_npc">
-		<text>It will cost you %s RU to get %s kg more space in your bank box. Do you still want this deal?</text>
+		<text>It will cost you %s RU to get %s kg more space in your stash. How does that sound?</text>
 	</string>
 	<string id="st_ellion_trader_banking_upgrade_npc">
 		<text>Done. There's more room for your things now.</text>
@@ -38,7 +38,7 @@
 		<text>Suit yourself. The offer stands.</text>
 	</string>
 	<string id="st_ellion_trader_banking_no_money_npc">
-		<text>Not with what you've got on you. Come back with the money.</text>
+		<text>Not with what you've got on you. Come back when you actually have some money.</text>
 	</string>
 	<string id="st_ellion_trader_banking_fallback">
 		<text>That will cost you. Do you still want this deal?</text>

@@ -6,7 +6,7 @@
 		<text>Let's exchange PDA contacts.</text>
 	</string>
 	<string id="st_trader_customizer_alife_exchange_npc">
-		<text>Hey, I'll tell you what, I can give you an update when I get some good stock in. Better yet, every now and again I get lucky with extra shipments. Let me give you a shout.</text>
+		<text>Hey, I'll tell you what, I can give you an update when I get some good stock in. Better yet, every now and again I get some extra stock. I can let you know via the PDA, if you're interested.</text>
 	</string>
 	<string id="st_trader_customizer_alife_configure_actor">
 		<text>About those stock updates...</text>
@@ -33,13 +33,13 @@
 		<text>Got it. I'll ping you when regular stock comes in.</text>
 	</string>
 	<string id="st_trader_customizer_alife_notify_shipment_npc">
-		<text>Got it. I'll only message you when a special delivery arrives.</text>
+		<text>Got it. I'll message you when a big order arrives.</text>
 	</string>
 	<string id="st_trader_customizer_alife_notify_both_npc">
-		<text>Deal. I'll let you know whenever new stock or a special delivery comes in.</text>
+		<text>Deal. I'll let you know whenever I get new stock.</text>
 	</string>
 	<string id="st_trader_customizer_alife_notify_none_npc">
-		<text>Alright, I'll keep quiet unless you ask again.</text>
+		<text>No problem. Let me know if you want me to update you on my new stock.</text>
 	</string>
 	<string id="st_trader_customizer_alife_restock">
 		<text>Fresh stock just came in. Drop by when you can.</text>

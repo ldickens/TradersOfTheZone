@@ -4,15 +4,15 @@ A trader overhaul for STALKER Anomaly with GAMMA. It has four parts:
 
 - **Restocks:** each trader restocks on its own timer or delivery schedule, by region.
 - **Stock (Trader Customizer):** trims trader stock after each restock, adds shipments, post-storm shortages, trader contacts and dynamic depletion between restocks.
-- **Banking:** personal banks at certain traders, a courier that ships items between your banks, and theft from the stashes you fill.
+- **Trader Stashes:** personal stashes kept by certain traders, a courier that ships items between your trader stashes, and theft from the stashes you fill.
 - **Quests:** a courier rescue and a route-clearing quest that come out of the trader system.
 
 ## Requirements
 
 - **Base STALKER Anomaly.** Built for Anomaly with GAMMA.
-- **Modded exes.** Needed by the Banking part.
+- **Modded exes.** Needed by the Trader Stashes part.
 - **MCM** (optional). The defaults apply without it.
-- **DXML** (dxml_core). Needed for the bank and courier dialogues. Without DXML, no bank or courier dialogue is attached, so banks can't be opened, bought or upgraded and the courier can't be unlocked. The log says so. For the Stock part, DXML is optional: without it, a trader becomes a contact on the first trade with them instead of through dialogue.
+- **DXML** (dxml_core). Needed for the stash and courier dialogues. Without DXML, no stash or courier dialogue is attached, so trader stashes can't be opened, bought or upgraded and the courier can't be unlocked. The log says so. For the Stock part, DXML is optional: without it, a trader becomes a contact on the first trade with them instead of through dialogue.
 - **Mags** (optional): the Mags group of the Stock part is active only when the `magazines` and `magazine_binder` scripts exist. Without them the group is off.
 - **GAMMA storm managers** (optional, for the post-storm shortage): storm detection uses the GAMMA surge and psi storm managers. Their signals are read through the `actor_on_interaction` callback and `on_before_surge`. If those signals are missed, the mod also polls the managers and ends the storm once both report that it is over. Without the managers no storm is seen, so the post-storm shortage never applies. Shipments and the stock trimming do not need them.
 - **Ellion's TraderRequests** (optional, for the courier rescue quest). It is a separate mod. Without it the courier rescue is disabled and the log says so.
@@ -24,17 +24,17 @@ Install it as a normal mod with your mod manager.
 
 Disable or remove the old standalone mods Ellion's ShorterRestocks, Ellion's TraderCustomizer, Ellion's TraderBanking and Ellion's TraderQuests. This mod ships the same script names, so they must not run alongside it.
 
-Existing saves keep their restock records, bank boxes, contacts and quests, because the save keys are the same. MCM settings start from the defaults listed below; settings saved under the old standalone mods do not carry over.
+Existing saves keep their restock records, stash boxes, contacts and quests, because the save keys are the same. MCM settings start from the defaults listed below; settings saved under the old standalone mods do not carry over.
 
-All options are in MCM under **Traders of the Zone**, with the sub-menus **Restocks**, **Stock**, **Banking** and **Quests**. The MCM option paths are `traders_of_the_zone/<menu id>/<page>/<option>`, with the menu ids `shorter_restocks`, `trader_customizer`, `ellion_trader_banking` and `trader_quests`.
+All options are in MCM under **Traders of the Zone**, with the sub-menus **Restocks**, **Stock**, **Stashes** and **Quests**. The MCM option paths are `traders_of_the_zone/<menu id>/<page>/<option>`, with the menu ids `shorter_restocks`, `trader_customizer`, `ellion_trader_banking` and `trader_quests`.
 
 ## Compatibility
 
 - Do not run it together with other trader-stock trimmers (for example Trader Destockifier), because both would trim the same restock.
 - The Quests part adds listeners to Ellion's TraderRequests and to the Stock part, and does not replace any of their functions.
 - A rescue stash uses a random free treasure cache box on the actor's level (from base Anomaly's treasure manager). Other mods that also place items in those boxes can share them with the courier rescue.
-- Hideout Furniture: the workshop storage is safe from stash depletion by default, and stashes placed with Hideout Furniture are at risk by default. Both have an option on the Banking page.
-- Ellion Courier Payments: its delivery packages can't be moved into a courier shipment. A package that Courier Payments registers with `track_stash` can be stolen from a stash (see the Banking Modding API).
+- Hideout Furniture: the workshop storage is safe from stash depletion by default, and stashes placed with Hideout Furniture are at risk by default. Both have an option on the Stashes page.
+- Ellion Courier Payments: its delivery packages can't be moved into a courier shipment. A package that Courier Payments registers with `track_stash` can be stolen from a stash (see the Trader Stashes Modding API).
 
 ## Restocks
 
@@ -605,13 +605,13 @@ function on_game_start()
 end
 ```
 
-## Banking
+## Trader Stashes
 
-A personal bank, reached by talking to certain traders. Each bank trader holds a separate hidden storage box, so a bank is separate from every other bank, even on the same map. The bank and courier dialogues need DXML (see Requirements).
+A personal stash, reached by talking to certain traders. Each stash trader holds a separate hidden storage box, so a stash is separate from every other stash, even on the same map. The stash and courier dialogues need DXML (see Requirements). Internal names (script names, ids, save keys and the modding API) still use bank and banking, so existing saves and other mods keep working.
 
-### Banks
+### Stashes
 
-- 15 bank traders hold a bank:
+- 15 stash traders hold a stash:
   - Cordon: Sidorovich, Loris, Major Zhurov
   - Great Swamps: Clear Sky trader
   - Rostok: General Petrenko
@@ -623,46 +623,46 @@ A personal bank, reached by talking to certain traders. Each bank trader holds a
   - Dead City: Mercenary trader
   - Zaton: Loner trader
   - Jupiter: Ashot, Professor Hermann, ISG leader
-- Starter bank: the main trader of your starting faction has a bank open from the start, with a capacity of 150 kg. Renegades, Sin and Monolith have no starter bank.
+- Starter stash: the main trader of your starting faction has a stash open from the start, with a capacity of 150 kg. Renegades, Sin and Monolith have no starter stash.
 - Tiers: five tiers count toward upgrades, each once when reached:
   1. Goodwill with the trader's faction of 1000 or more
   2. Goodwill with the trader's faction of 2000 or more
   3. Goodwill with the trader's faction of 3000 or more
   4. Master rank or higher
   5. Legend rank or higher
-- The number of tiers you have reached (0 to 5) decides how many upgrades each bank can take. Tiers do not decide whether a bank can be bought.
-- Other banks: talk to any bank trader to buy its bank for 5,000 RU, with no tier needed. A bought bank starts at 50 kg. When you ask to buy, the trader first states the price and the 50 kg bank box you get, and you accept or decline. The fee is charged only when you accept and have the money.
-- Upgrades: talk to a bank trader with an open bank to add 50 kg. When you ask to upgrade, the trader first states the fee for the next 50 kg, and you accept or decline. The fee is charged only when you accept and have the money. The first upgrade costs 5,000 RU and each one after costs 5,000 RU more (5,000, 10,000, 15,000, 20,000, 25,000). A bank can take one upgrade per tier reached, for starter and bought banks alike.
-- Maximum capacity: 400 kg for the starter bank (5 upgrades), 300 kg for a bought bank (5 upgrades).
+- The number of tiers you have reached (0 to 5) decides how many upgrades each stash can take. Tiers do not decide whether a stash can be bought.
+- Other stashes: talk to any stash trader to buy its stash for 5,000 RU, with no tier needed. A bought stash starts at 50 kg. When you ask to buy, the trader first states the price and the 50 kg stash box you get, and you accept or decline. The fee is charged only when you accept and have the money.
+- Upgrades: talk to a stash trader with an open stash to add 50 kg. When you ask to upgrade, the trader first states the fee for the next 50 kg, and you accept or decline. The fee is charged only when you accept and have the money. The first upgrade costs 5,000 RU and each one after costs 5,000 RU more (5,000, 10,000, 15,000, 20,000, 25,000). A stash can take one upgrade per tier reached, for starter and bought stashes alike.
+- Maximum capacity: 400 kg for the starter stash (5 upgrades), 300 kg for a bought stash (5 upgrades).
 - Upgrades you have bought stay if your goodwill or rank drops. Only new purchases are blocked.
-- A bank trader whose faction is not in `bank_trader_factions` has no goodwill tiers, so only the rank tiers count toward that bank's upgrades.
-- Access is through dialogue only. Talk to a bank trader and pick "I'd like to use my bank." The bank opens as a loot screen.
-- A bank's box is created when the bank is bought or the starter bank is assigned, and at load for any owned bank that has none. A trader that can't be found at load is handled when its bank is first opened, which creates the box then.
-- A bank's items stay in it between visits, and bank boxes and their contents are saved with the game.
-- If a bank trader dies, that bank is locked and its items are kept.
+- A stash trader whose faction is not in `bank_trader_factions` has no goodwill tiers, so only the rank tiers count toward that stash's upgrades.
+- Access is through dialogue only. Talk to a stash trader and pick "Let me see my stash." The stash opens as a loot screen.
+- A stash's box is created when the stash is bought or the starter stash is assigned, and at load for any owned stash that has none. A trader that can't be found at load is handled when its stash is first opened, which creates the box then.
+- A stash's items stay in it between visits, and stash boxes and their contents are saved with the game.
+- If a stash trader dies, that stash is locked and its items are kept.
 
 ### Courier
 
-Each faction has a courier offer, sent as a PDA message from the faction's starter bank trader. Renegades, Sin and Monolith have no starter bank, so they get no offer.
+Each faction has a courier offer, sent as a PDA message from the faction's starter stash trader. Renegades, Sin and Monolith have no starter stash, so they get no offer.
 
-- Once your goodwill with a faction reaches 1000, its starter bank trader sends an offer message under that trader's name, telling you to visit any of the faction's bank traders. Each faction gets one offer. The check runs every 30 in-game minutes.
+- Once your goodwill with a faction reaches 1000, its starter stash trader sends an offer message under that trader's name, telling you to visit any of the faction's stash traders. Each faction gets one offer. The check runs every 30 in-game minutes.
 - Until you unlock the faction, a reminder message is sent every 48 in-game hours from the same trader, with the same advice. A trader known to be dead sends nothing.
-- Talk to any bank trader of that faction. You don't need to own that trader's bank. When the offer is waiting, the dialogue "I heard you have an offer for me?" appears. Choose "Okay." to unlock the courier for the whole faction. The dialogue is shown only until you unlock the faction.
+- Talk to any stash trader of that faction. You don't need to own that trader's stash. When the offer is waiting, the dialogue "I heard you have an offer for me?" appears. Choose "Okay." to unlock the courier for the whole faction. The dialogue is shown only until you unlock the faction.
 - Goodwill that drops later does not revoke an offer or an unlock.
-- The Shipments button shows in the loot window of an owned bank whose trader's faction is unlocked. It sits to the right of Take All and is hidden for every other container and for trade.
-- Clicking Shipments opens a shipment pane under the bank's items, and clicking it again closes the pane. The pane is also closed when the loot window resets or closes.
-- The pane shows, from top: a header row with the destination dropdown on the left and the Send button on the right. An info row shows the label "Shipment: x.x / cap kg" on the left and the fee label "Fee: N RU, N h" on the right. Then come the shipment cells, a separator line, and the bank's items.
-- Each bank has its own shipment box, created the first time its pane opens and saved with the game.
-- Move items with drag and drop or double-click. Items from your inventory or equipment, and from the bank, go to the shipment. Items from the shipment go to your inventory, or back to the bank. Holding Ctrl moves a whole stack, as Take All does.
-- Shipment weight cap: 50 kg at goodwill tier 1 (1000), 75 kg at tier 2 (2000) and 100 kg at tier 3 (3000), counted with the faction of the bank's trader. A move that would go over the cap is refused with a message.
-- Items in an unsent shipment count toward the capacity of their bank. The bank's weight label shows the items stored in the bank plus the shipment weight, against the cap. Once the shipment is sent, its items no longer count.
-- Adding items from your inventory or equipment to the shipment is refused when the bank's stored items plus the shipment weight plus the item would go over the bank's capacity. The bank-full message shows.
-- Moving items between the bank and the shipment is never refused for bank space, because the total does not change. Moving items from the shipment to your inventory is always allowed.
-- Depositing items from your inventory into the bank is refused when the bank's stored items plus the shipment weight plus the item would go over its capacity.
+- The Shipments button shows in the loot window of an owned stash whose trader's faction is unlocked. It sits to the right of Take All and is hidden for every other container and for trade.
+- Clicking Shipments opens a shipment pane under the stash's items, and clicking it again closes the pane. The pane is also closed when the loot window resets or closes.
+- The pane shows, from top: a header row with the destination dropdown on the left and the Send button on the right. An info row shows the label "Shipment: x.x / cap kg" on the left and the fee label "Fee: N RU, N h" on the right. Then come the shipment cells, a separator line, and the stash's items.
+- Each stash has its own shipment box, created the first time its pane opens and saved with the game.
+- Move items with drag and drop or double-click. Items from your inventory or equipment, and from the stash, go to the shipment. Items from the shipment go to your inventory, or back to the stash. Holding Ctrl moves a whole stack, as Take All does.
+- Shipment weight cap: 50 kg at goodwill tier 1 (1000), 75 kg at tier 2 (2000) and 100 kg at tier 3 (3000), counted with the faction of the stash's trader. A move that would go over the cap is refused with a message.
+- Items in an unsent shipment count toward the capacity of their stash. The stash's weight label shows the items stored in the stash plus the shipment weight, against the cap. Once the shipment is sent, its items no longer count.
+- Adding items from your inventory or equipment to the shipment is refused when the stash's stored items plus the shipment weight plus the item would go over the stash's capacity. The stash-full message shows.
+- Moving items between the stash and the shipment is never refused for stash space, because the total does not change. Moving items from the shipment to your inventory is always allowed.
+- Depositing items from your inventory into the stash is refused when the stash's stored items plus the shipment weight plus the item would go over its capacity.
 - Quest items and Courier Payments delivery packages can't be moved into the shipment.
-- Destination dropdown: lists the banks you can send to, sorted by level distance, then by name. Each entry reads "Trader, location (N h)", where N is the transit time. The list shows up to 6 rows. When no bank qualifies, the dropdown reads "No bank to send to" and is disabled.
-  - A bank is listed only when all of these hold:
-    - It is a different bank, and you own it.
+- Destination dropdown: lists the stashes you can send to, sorted by level distance, then by name. Each entry reads "Trader, location (N h)", where N is the transit time. The list shows up to 6 rows. When no stash qualifies, the dropdown reads "No stash to send to" and is disabled.
+  - A stash is listed only when all of these hold:
+    - It is a different stash, and you own it.
     - Its trader is alive. A trader whose server object can't be found counts as dead.
     - Both traders have a level in `courier_level_rows`.
     - Both traders have a faction in `bank_trader_factions`, and the destination faction is the origin faction or is not an enemy of it.
@@ -670,13 +670,13 @@ Each faction has a courier offer, sent as a PDA message from the faction's start
   - The list is built when the pane opens. If a destination stops being valid while the pane is open, its entry stays listed, but Send stays disabled for it.
 - Fee: 1500 RU, plus 300 RU per kg of the shipment (rounded up), plus 1500 RU per level of distance. The level distance is the absolute difference between the two rows in `courier_level_rows`. The fee label shows the fee and the transit time, and both update when the weight or the destination changes.
 - Transit time: 6 in-game hours, plus 4 hours per level of distance. It is rounded up to whole hours when you send.
-- Send is enabled only when the shipment holds items, a valid destination is selected, your money covers the fee, and no shipment from this bank is underway. Otherwise it is disabled.
+- Send is enabled only when the shipment holds items, a valid destination is selected, your money covers the fee, and no shipment from this stash is underway. Otherwise it is disabled.
 - Send pays the fee to the origin trader. The items then move from the shipment into a hidden transit box, and the pane closes. The origin trader sends a PDA: "Getting that shipment ready for you. It should reach [destination] in about N hours."
 - In transit: the transit box moves to the level of the destination trader. The Shipments button reads "In transit, arrives in N h" and is disabled. The pane can't be opened while the shipment is underway.
-- Only one shipment can be underway from each origin bank. Shipments from other banks are not affected.
-- Arrival: checked on the courier check interval (30 in-game minutes by default). If the destination is still valid, its trader sends a PDA: "Your shipment from [origin] has arrived. It is in your account." The items wait in the transit box.
-- Delivery: once you are on the destination's level and no menu is open, the items move into your bank box there. The transit box is then removed.
-- Return: if the destination trader is dead, or the destination is no longer valid, at arrival, the shipment goes back to the origin bank. The origin trader sends a PDA that names the destination, with the dead or hostile wording. The return takes another full transit time. When the shipment is back, the origin trader sends "Your shipment is back in your account." Its items are delivered to the origin bank once you are on the origin's level and no menu is open. A PDA from a dead trader is not sent.
+- Only one shipment can be underway from each origin stash. Shipments from other stashes are not affected.
+- Arrival: checked on the courier check interval (30 in-game minutes by default). If the destination is still valid, its trader sends a PDA: "Your shipment from [origin] has arrived. It is in your stash." The items wait in the transit box.
+- Delivery: once you are on the destination's level and no menu is open, the items move into your stash box there. The transit box is then removed.
+- Return: if the destination trader is dead, or the destination is no longer valid, at arrival, the shipment goes back to the origin stash. The origin trader sends a PDA that names the destination, with the dead or hostile wording. The return takes another full transit time. When the shipment is back, the origin trader sends "Your shipment is back in your stash." Its items are delivered to the origin stash once you are on the origin's level and no menu is open. A PDA from a dead trader is not sent.
 - There is no cancel after Send. Items in transit are not lost and are never robbed, because the transit box is protected from stash depletion.
 
 ### Stash depletion
@@ -691,14 +691,14 @@ Stashes you fill can lose items over time.
 - Catch-up is capped at 48 periods (12 in-game days). A stash left unopened for longer rolls for 48 periods at most.
 - While depletion is off, the clock keeps running but no items are taken, so that time is not robbed later.
 - Never taken: quest items, items that can't be traded, items on the backpack keep list (`actor_backpack_keep_items` in `items\settings\backpack_stash.ltx`), and containers that bind a container. The one exception is an item registered by id with `track_stash(box_id, stealable_item_id)`, such as a Courier Payments delivery package (see Modding API).
-- Never robbed: bank boxes, shipment boxes, transit boxes, hidden boxes, and (by default) the storage of Hideout Furniture workshops. The workshop storage is only robbed when the "Keep workshop storage safe" option is off.
+- Never robbed: trader stash boxes, shipment boxes, transit boxes, hidden boxes, and (by default) the storage of Hideout Furniture workshops. The workshop storage is only robbed when the "Keep workshop storage safe" option is off.
 - Stashes placed with Hideout Furniture (sections starting with `placeable_`) are at risk by default. The "Keep placed Hideout Furniture stashes safe" option keeps them safe.
 - When items are taken, a message says that someone has been through the stash, and an open loot window refreshes.
 - Each theft is written to the log.
 - Tracking and removals are saved with the game.
 - An emptied backpack stash does not return the backpack.
 
-### MCM options (Banking > Stash depletion)
+### MCM options (Stashes > Stash depletion)
 
 Without MCM, the defaults apply.
 
@@ -714,7 +714,7 @@ Without MCM, the defaults apply.
 
 ### Notes
 
-- Unloading a magazine inside the bank is not capped.
+- Unloading a magazine inside a trader stash is not capped.
 
 ### Modding API
 
@@ -722,7 +722,7 @@ The public tables and functions of `ellion_trader_banking` are below. Set or cha
 
 #### bank_traders
 
-The bank traders, keyed by specific_character id with the value `true`.
+The stash traders, keyed by specific_character id with the value `true`.
 
 ```lua
 -- gamedata\scripts\my_bank_trader_setup.script
@@ -733,7 +733,7 @@ end
 
 #### starter_bank_traders
 
-The starter bank trader of each starting community, keyed by community id with the bank trader's specific_character id as the value.
+The starter stash trader of each starting community, keyed by community id with the stash trader's specific_character id as the value.
 
 ```lua
 -- gamedata\scripts\my_starter_bank_setup.script
@@ -766,7 +766,7 @@ end
 
 #### bank_trader_factions
 
-The faction community of each bank trader, keyed by specific_character id with the community id as the value. The goodwill tiers use this faction. It is needed because some traders use the `trader` community, which has no goodwill.
+The faction community of each stash trader, keyed by specific_character id with the community id as the value. The goodwill tiers use this faction. It is needed because some traders use the `trader` community, which has no goodwill.
 
 ```lua
 -- gamedata\scripts\my_bank_faction_setup.script
@@ -777,7 +777,7 @@ end
 
 #### get_bank_capacity_kg(box_id)
 
-The weight cap of a bank in kg, found from the bank box id. Replace it in `on_game_start` of your own script, and call the saved original once so the base value still counts:
+The weight cap of a stash in kg, found from the stash box id. Replace it in `on_game_start` of your own script, and call the saved original once so the base value still counts:
 
 ```lua
 -- gamedata\scripts\my_bank_capacity_setup.script
@@ -793,7 +793,7 @@ end
 
 #### get_reserved_weight_kg(trader_id)
 
-The weight in kg that a bank keeps room for, on top of the items stored in its box. It returns `0` by default. The courier wraps it to reserve the items of an unsent shipment. A wrapper of your own can reserve more space in the same way. Call the saved original once and add to its result. An error in the function counts as `0`, and a `!` line is logged. The bank adds the result to the stored weight when it checks a deposit and when it sets the weight label.
+The weight in kg that a stash keeps room for, on top of the items stored in its box. It returns `0` by default. The courier wraps it to reserve the items of an unsent shipment. A wrapper of your own can reserve more space in the same way. Call the saved original once and add to its result. An error in the function counts as `0`, and a `!` line is logged. The stash adds the result to the stored weight when it checks a deposit and when it sets the weight label.
 
 ```lua
 -- gamedata\scripts\my_bank_reserve_setup.script
@@ -834,7 +834,7 @@ end
 
 #### ellion_trader_banking.is_bank_box_id(box_id)
 
-Returns `true` when the box id is the bank box of a bank trader. A bank with no box yet is not matched.
+Returns `true` when the box id is the stash box of a stash trader. A stash with no box yet is not matched.
 
 ```lua
 -- gamedata\scripts\my_bank_check.script
@@ -845,7 +845,7 @@ end
 
 #### is_bank_owned(trader_id)
 
-Returns `true` when the actor owns the bank of the trader: it is the starter bank, or it was bought. It returns `false` for an id that is not a bank trader. It is read-only.
+Returns `true` when the actor owns the stash of the trader: it is the starter stash, or it was bought. It returns `false` for an id that is not a stash trader. It is read-only.
 
 ```lua
 -- gamedata\scripts\my_bank_owner_check.script
@@ -856,7 +856,7 @@ end
 
 #### get_bank_box_id(trader_id, should_create)
 
-Returns the bank box id of a bank trader, keyed by its specific_character id. It returns the saved box when that box still exists. When the trader has no box and `should_create` is `true`, it creates the box, saves its id and forces the box online. It returns `nil` when there is no box and none is created, or when the id is not a bank trader.
+Returns the stash box id of a stash trader, keyed by its specific_character id. It returns the saved box when that box still exists. When the trader has no box and `should_create` is `true`, it creates the box, saves its id and forces the box online. It returns `nil` when there is no box and none is created, or when the id is not a stash trader.
 
 ```lua
 -- gamedata\scripts\my_bank_box_setup.script
@@ -868,7 +868,7 @@ end
 
 #### is_bank_trader_alive(trader_id)
 
-Returns the alive state of a bank trader, from its server object. It returns `true` when the trader is alive, `false` when it is dead, and `nil` when the trader's server object is not found.
+Returns the alive state of a stash trader, from its server object. It returns `true` when the trader is alive, `false` when it is dead, and `nil` when the trader's server object is not found.
 
 ```lua
 -- gamedata\scripts\my_bank_trader_check.script
@@ -879,7 +879,7 @@ end
 
 #### get_bank_trader_server_object_id(trader_id)
 
-Returns the server object id of a bank trader, keyed by its specific_character id. It is read-only. It returns `nil` when the trader's server object is not found. Store the id, not the server object, and fetch the object again with `alife_object(id)` in each callback.
+Returns the server object id of a stash trader, keyed by its specific_character id. It is read-only. It returns `nil` when the trader's server object is not found. Store the id, not the server object, and fetch the object again with `alife_object(id)` in each callback.
 
 ```lua
 -- gamedata\scripts\my_bank_trader_object.script
@@ -891,10 +891,10 @@ end
 
 #### ellion_trader_banking_courier
 
-The level data of the bank traders. It is in its own module, `ellion_trader_banking_courier`.
+The level data of the stash traders. It is in its own module, `ellion_trader_banking_courier`.
 
 - `courier_level_rows`: engine level name -> row number. Row 0 is Cordon, Great Swamps and Darkscape. Row 1 is Agroprom, Garbage and Dark Valley. Row 2 is Yantar, Dead City, Rostok (Bar) and Army Warehouses. Row 3 is Jupiter and Zaton.
-- `bank_trader_levels`: bank trader specific_character id -> engine level name of the level the trader is on.
+- `bank_trader_levels`: stash trader specific_character id -> engine level name of the level the trader is on.
 - `get_trader_row_distance(origin_trader_id, destination_trader_id)`: returns how many rows apart the two traders are, as an absolute number. It returns `0` and logs a warning when the level or row of either trader is unknown.
 
 ```lua
@@ -911,7 +911,7 @@ end
 The courier settings. They are read at use time, so a change applies at the next check or the next loot window. Set them in `on_game_start` of your own script.
 
 - `enabled` (`true`): turns the offers, reminders, dialogue and the Shipments button on or off.
-- `force_unlock` (`false`): shows the Shipments button at every owned bank, regardless of unlock. Use it only to test the button placement.
+- `force_unlock` (`false`): shows the Shipments button at every owned stash, regardless of unlock. Use it only to test the button placement.
 - `debug` (`false`): prints detailed trace lines.
 - `unlock_goodwill` (`1000`): goodwill with a faction needed for the offer.
 - `check_interval_minutes` (`30`): in-game minutes between two courier checks.
@@ -972,7 +972,7 @@ end
 
 #### is_valid_destination(origin_trader_id, destination_trader_id)
 
-Returns `true` when the destination bank may receive a shipment from the origin bank. It is the filter of the destination dropdown and is checked again before sending and on arrival. Wrap it, call the saved original once, and combine the results. Any extra check can only remove a destination, because the original check still applies:
+Returns `true` when the destination stash may receive a shipment from the origin stash. It is the filter of the destination dropdown and is checked again before sending and on arrival. Wrap it, call the saved original once, and combine the results. Any extra check can only remove a destination, because the original check still applies:
 
 ```lua
 -- gamedata\scripts\my_courier_destination_setup.script
@@ -1087,12 +1087,12 @@ Each part logs with its own prefix:
 |---|---|
 | Restocks | `[ShorterRestocks]` |
 | Stock | `[TraderCustomizer]` |
-| Banking | `[TraderBanking]` |
+| Trader Stashes | `[TraderBanking]` |
 | Quests | `[TraderQuests]` |
 
 - A `~` after the prefix marks a fallback or warning line.
 - A `!` after the prefix marks an error.
-- Detailed trace lines are printed only with the debug option of each part: Restocks > Debug mode, Stock > General > debug_mode, Banking > Debug logging (and `courier_settings.debug` for the courier), Quests > Debug logging.
+- Detailed trace lines are printed only with the debug option of each part: Restocks > Debug mode, Stock > General > debug_mode, Stashes > Debug logging (and `courier_settings.debug` for the courier), Quests > Debug logging.
 
 ## Credits
 

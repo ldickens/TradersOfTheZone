@@ -3,20 +3,20 @@
 <string_table>
 
 	<string id="ui_mcm_menu_ellion_trader_banking">
-		<text>Banking</text>
+		<text>Stashes</text>
 	</string>
 	<string id="ui_mcm_menu_depletion">
 		<text>Stash depletion</text>
 	</string>
 	<string id="ui_mcm_ellion_trader_banking_title">
-		<text>Trader Banking</text>
+		<text>Trader Stashes</text>
 	</string>
 
 	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_depletion_enabled">
 		<text>Stash depletion</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_depletion_enabled_desc">
-		<text>Lets stashes lose items over time. Off means no stash is robbed. Banks are never robbed.</text>
+		<text>Lets stashes lose items over time. Off means no stash is robbed. Trader stashes are never robbed.</text>
 	</string>
 
 	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_stash_chance_percent">
@@ -58,7 +58,7 @@
 		<text>Keep workshop storage safe</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_workshop_safe_desc">
-		<text>Keeps the storage of Hideout Furniture workshops safe from stash depletion. Banks are never robbed either way.</text>
+		<text>Keeps the storage of Hideout Furniture workshops safe from stash depletion. Trader stashes are never robbed either way.</text>
 	</string>
 
 	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_placeable_safe">
