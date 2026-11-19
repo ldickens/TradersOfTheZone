@@ -200,6 +200,7 @@ Each item is classified once per section (the result is cached). The rules are e
 | 0b | `classify_override[sec]` is set | That group, or ungrouped if set to `false`. Checked before the built-in rules. |
 | 1 | `is_mag = true` in the section config | mags, but only when the `magazines` and `magazine_binder` scripts exist. Otherwise ungrouped (later rules are not checked). |
 | 2 | Class or kind in G_F1, G_F1_S, G_RGD5, G_RGD5_S, S_M209, S_VOG25, S_OG7B | explosives (hand grenades, GL grenades, RPG rockets). |
+| 2b | `is_component = true` in the section config | crafting_materials (ammo-making components, checked before `IsAmmo`). |
 | 3 | `IsAmmo` | ammo_basic, ammo_ap or ammo_special, by tier (see Ammo tiers below). Dummy and whitelisted ammo is ungrouped. |
 | 4 | Weapon with `IsItem("fake_ammo_wpn")` | knives. |
 | 5 | Weapon with kind or class in w_pistol, WP_HPSA, WP_PM, WP_USP45 | handguns. |
@@ -212,6 +213,7 @@ Each item is classified once per section (the result is cached). The rules are e
 | 11 | kind i_drink, i_food or i_mutant_cooked | food. |
 | 12 | kind i_medical | medical. |
 | 13 | kind i_repair, i_tool or i_kit, except bolts_pack, box_matches, matches and charcoal | repair. |
+| 13b | kind i_part | weapon_parts (`prt_w_*`), armor_parts (`prt_o_*`), or crafting_materials (all other `i_part` items). |
 | 14 | Anything else | Ungrouped. Never filtered by groups. |
 
 Belt matches on the kind `i_attach` only, not on the class or the `af_` name prefix. Artefacts use other kinds, so they stay ungrouped.
@@ -246,7 +248,7 @@ Dummy ammo (`ammo_knife*`, `ammo_binoc`, `ammo_batteries*`, `ammo_dyno`, `*_heli
 
 #### Groups page
 
-- `<group>_types`: types share for the group. -5 means untouched. Defaults: guns, handguns, knives, attachments, outfits, helmets, backpacks and belt 40; explosives 50; ammo_basic 60; ammo_ap 50; ammo_special 40; food, medical and repair 60; mags 25.
+- `<group>_types`: types share for the group. -5 means untouched. Defaults: guns, handguns, knives, attachments, outfits, helmets, backpacks and belt 40; explosives, weapon_parts and armor_parts 50; ammo_basic 60; ammo_ap 50; ammo_special 40; food, medical, repair and crafting_materials 60; mags 25.
 - `<group>_quantity`: quantity share for the group. Default -5 means use the master `quantity_percent`.
 
 #### Events page
@@ -392,7 +394,7 @@ end
 
 #### get_group_order()
 
-`trader_customizer.get_group_order()` returns a new array with the group keys in trim order (`"guns"`, `"handguns"`, `"knives"`, `"attachments"`, `"explosives"`, `"ammo_basic"`, `"ammo_ap"`, `"ammo_special"`, `"outfits"`, `"helmets"`, `"backpacks"`, `"belt"`, `"food"`, `"medical"`, `"repair"`, `"mags"`). Every call returns a fresh copy, so changing it does not affect the mod.
+`trader_customizer.get_group_order()` returns a new array with the group keys in trim order (`"guns"`, `"handguns"`, `"knives"`, `"attachments"`, `"explosives"`, `"ammo_basic"`, `"ammo_ap"`, `"ammo_special"`, `"outfits"`, `"helmets"`, `"backpacks"`, `"belt"`, `"food"`, `"medical"`, `"repair"`, `"weapon_parts"`, `"armor_parts"`, `"crafting_materials"`, `"mags"`). Every call returns a fresh copy, so changing it does not affect the mod.
 
 ```lua
 function on_game_start()
@@ -414,7 +416,7 @@ Four more functions of the `trader_customizer` namespace, used by the depletion 
 
 #### classify_override
 
-`classify_override` lets your script decide which group a section belongs to, instead of the built-in rules. Key: section. Value: a group name (`"guns"`, `"handguns"`, `"knives"`, `"attachments"`, `"explosives"`, `"ammo_basic"`, `"ammo_ap"`, `"ammo_special"`, `"outfits"`, `"helmets"`, `"backpacks"`, `"belt"`, `"food"`, `"medical"`, `"repair"`, `"mags"`) or `false` (ungrouped: never touched by the group filters, though lists still apply).
+`classify_override` lets your script decide which group a section belongs to, instead of the built-in rules. Key: section. Value: a group name (`"guns"`, `"handguns"`, `"knives"`, `"attachments"`, `"explosives"`, `"ammo_basic"`, `"ammo_ap"`, `"ammo_special"`, `"outfits"`, `"helmets"`, `"backpacks"`, `"belt"`, `"food"`, `"medical"`, `"repair"`, `"weapon_parts"`, `"armor_parts"`, `"crafting_materials"`, `"mags"`) or `false` (ungrouped: never touched by the group filters, though lists still apply).
 
 ```lua
 -- gamedata/scripts/zzz_my_trader_tweaks.script
@@ -581,7 +583,7 @@ Debug mode adds one trace line per depleted section, and one log line per trader
 | Minimum copies | 0 | Every section keeps at least this many copies. 0 to 5. |
 | `<group>` rate (%) | see below | Chance per tick that one copy of an item in the group is removed. 0 to 100. |
 
-Default group rates (%): food 60, medical 60, ammo basic 60, ammo AP 55, handguns 45, guns 45, knives 45, outfits 45, helmets 45, belt 45, ungrouped 45, explosives 40, attachments 40, mags 40, ammo special 40, backpacks 35, repair 30.
+Default group rates (%): food 60, medical 60, ammo basic 60, ammo AP 55, handguns 45, guns 45, knives 45, outfits 45, helmets 45, belt 45, ungrouped 45, explosives 40, attachments 40, mags 40, ammo special 40, crafting materials 40, weapon parts 35, armor parts 35, backpacks 35, repair 30.
 
 #### trader_customizer_depletion
 
@@ -589,7 +591,7 @@ The depletion is exposed on the `trader_customizer_depletion` script namespace. 
 
 - `trader_keys`: NPC section or object name -> `true`. Only traders that match a key deplete. A trader matches by its section or its name. The list ships with the traders of every level from Cordon to Pripyat. Keys are checked with `get_valid_trader` at runtime, so a non-trading NPC in the list does nothing. Set a key to `nil` to exclude a built-in entry.
 - `reserve_floor`: section -> minimum copies that depletion never goes below. Plain string keys. The floor used is the larger of this value and the Minimum copies option.
-- `group_rate_override`: group key -> percent chance per tick (0 to 100). When set for a group, it replaces the MCM rate of that group. The rate multiplier still applies. Group keys: `guns`, `handguns`, `knives`, `attachments`, `explosives`, `ammo_basic`, `ammo_ap`, `ammo_special`, `outfits`, `helmets`, `backpacks`, `belt`, `food`, `medical`, `repair`, `mags`, `ungrouped`.
+- `group_rate_override`: group key -> percent chance per tick (0 to 100). When set for a group, it replaces the MCM rate of that group. The rate multiplier still applies. Group keys: `guns`, `handguns`, `knives`, `attachments`, `explosives`, `ammo_basic`, `ammo_ap`, `ammo_special`, `outfits`, `helmets`, `backpacks`, `belt`, `food`, `medical`, `repair`, `weapon_parts`, `armor_parts`, `crafting_materials`, `mags`, `ungrouped`.
 
 Items that the lists keep at 100% are immune, so a `reserve_floor` entry for such an item has no effect.
 

@@ -110,6 +110,8 @@ function classify(item, section)
 		local item_class = SYS_GetParam(0, section, "class", "")
 		if EXPLOSIVE_SET[item_class] or EXPLOSIVE_SET[item_kind] then
 			group_key = "explosives"
+		elseif SYS_GetParam(1, section, "is_component", false) == true then
+			group_key = "crafting_materials"
 		elseif IsAmmo(item) then
 			group_key = classify_ammo_tier(section)
 		elseif IsWeapon(item) then
@@ -136,6 +138,15 @@ function classify(item, section)
 			group_key = "medical"
 		elseif REPAIR_KIND[item_kind] and not REPAIR_IGNORE[section] then
 			group_key = "repair"
+		elseif item_kind == "i_part" then
+			local lower_section = string.lower(section)
+			if trader_customizer_utils.has_prefix(lower_section, "prt_w_") then
+				group_key = "weapon_parts"
+			elseif trader_customizer_utils.has_prefix(lower_section, "prt_o_") then
+				group_key = "armor_parts"
+			else
+				group_key = "crafting_materials"
+			end
 		else
 			group_key = false
 		end

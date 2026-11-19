@@ -22,6 +22,9 @@ local GROUP_ORDER = {
 	"food",
 	"medical",
 	"repair",
+	"weapon_parts",
+	"armor_parts",
+	"crafting_materials",
 	"mags",
 }
 local GROUP_SET, TYPES_KEY, QTY_KEY = {}, {}, {}
@@ -102,6 +105,12 @@ local TYPE_NAME = {
 ---@field medical_quantity number
 ---@field repair_types number
 ---@field repair_quantity number
+---@field weapon_parts_types number
+---@field weapon_parts_quantity number
+---@field armor_parts_types number
+---@field armor_parts_quantity number
+---@field crafting_materials_types number
+---@field crafting_materials_quantity number
 ---@field mags_types number
 ---@field mags_quantity number
 

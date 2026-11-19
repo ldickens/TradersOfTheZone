@@ -51,6 +51,15 @@
 	<string id="st_trader_customizer_events_grp_repair">
 		<text>repair items</text>
 	</string>
+	<string id="st_trader_customizer_events_grp_weapon_parts">
+		<text>weapon parts</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_armor_parts">
+		<text>armor parts</text>
+	</string>
+	<string id="st_trader_customizer_events_grp_crafting_materials">
+		<text>crafting materials</text>
+	</string>
 	<string id="st_trader_customizer_events_grp_mags">
 		<text>magazines</text>
 	</string>
