@@ -679,6 +679,18 @@ Each faction has a courier offer, sent as a PDA message from the faction's start
 - Return: if the destination trader is dead, or the destination is no longer valid, at arrival, the shipment goes back to the origin stash. The origin trader sends a PDA that names the destination, with the dead or hostile wording. The return takes another full transit time. When the shipment is back, the origin trader sends "Your shipment is back in your stash." Its items are delivered to the origin stash once you are on the origin's level and no menu is open. A PDA from a dead trader is not sent.
 - There is no cancel after Send. Items in transit are not lost and are never robbed, because the transit box is protected from stash depletion.
 
+### Crafting from a trader stash
+
+Crafting windows can use the items in a trader stash while you are near its trader.
+
+- A trader stash counts when you own it, its trader is alive, and you are within the trader stash range of the trader (default 30 m). Every stash that meets these rules counts.
+- Covered windows: workshop crafting, workshop repair (toolkits and spare parts), workshop upgrade kits, cooking, and quick repair with a repair kit.
+- Items in the stash count toward the recipe or repair as if they were in your inventory.
+- Works alongside Craft From Stashes: the trader stashes are added on top of the nearby stashes it already counts. The trader stash range applies to trader stashes, and Craft From Stashes' own range applies to its stashes.
+- MCM options, on the Stashes > Stash crafting page. Without MCM, the defaults apply.
+  - Craft from trader stash (on): turns the feature on or off.
+  - Trader stash range (30): largest distance in metres between you and the trader, from 5 to 100 in steps of 5.
+
 ### Stash depletion
 
 Stashes you fill can lose items over time.

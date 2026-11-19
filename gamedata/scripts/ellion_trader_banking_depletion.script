@@ -143,14 +143,14 @@ local function collect_option_defaults(option_groups, defaults_table)
 	end
 end
 
----Reads the default value of every option from the MCM op table of ellion_trader_banking_mcm.
+---Reads the default value of every option on the depletion page of the MCM op table of ellion_trader_banking_mcm.
 ---@return table<string, any> default_values option id -> default, empty when the MCM script is missing
 local function read_option_defaults()
 	local default_values = {}
 	local mcm_module = ellion_trader_banking_mcm
 	if mcm_module and mcm_module.op and mcm_module.op.gr then
 		for _, page in ipairs(mcm_module.op.gr) do
-			if page.gr then
+			if page.id == "depletion" and page.gr then
 				collect_option_defaults(page.gr, default_values)
 			end
 		end

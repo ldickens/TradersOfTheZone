@@ -1,0 +1,545 @@
+---A crafting window method that is wrapped so it also sees the items of the nearby trader stashes.
+---@class EllionTraderBankingCraftingHookTarget
+---@field module_name string name of the script module that holds the class
+---@field class_name string name of the window class in the module
+---@field method_name string name of the wrapped method
+---@field skips_result_call boolean|nil true when a call with a truthy result argument (4th parameter) runs the original only
+---@field stash_range_only boolean|nil true when the method sees the trader stashes only through the GetStashesInRange wrapper, never through the db.actor stand-in
+
+---Settings read from the MCM options, with the op table defaults.
+---@class EllionTraderBankingCraftingSettings
+---@field craft_enabled boolean true when crafting windows may use the items of nearby trader stashes
+---@field craft_range number largest distance in metres between the actor and the trader
+---@field debug_logging boolean true prints trace lines
+
+---An MCM page of the ellion_trader_banking menu and the options this script reads from it.
+---@class EllionTraderBankingCraftingSettingPage
+---@field page_id string id of the page in the ellion_trader_banking menu
+---@field setting_ids string[] ids of the options read from the page
+
+local MCM_PATH_PREFIX = "traders_of_the_zone/ellion_trader_banking/"
+---@type EllionTraderBankingCraftingSettingPage[]
+local SETTING_PAGES = {
+	{ page_id = "crafting", setting_ids = { "craft_enabled", "craft_range" } },
+	{ page_id = "depletion", setting_ids = { "debug_logging" } },
+}
+
+---@type EllionTraderBankingCraftingHookTarget[]
+local HOOK_TARGETS = {
+	{ module_name = "ui_workshop", class_name = "UIWorkshopCraft", method_name = "UpdateItem", skips_result_call = true },
+	{ module_name = "ui_workshop", class_name = "UIWorkshopCraft", method_name = "Craft", stash_range_only = true },
+	{ module_name = "ui_workshop", class_name = "UIWorkshop", method_name = "Reset" },
+	{ module_name = "ui_workshop", class_name = "UIWorkshopRepair", method_name = "UpdateToolkits" },
+	{ module_name = "ui_workshop", class_name = "UIWorkshopRepair", method_name = "ListSpareParts" },
+	{ module_name = "ui_workshop", class_name = "UIWorkshopRepair", method_name = "ListPartScheme" },
+	{ module_name = "ui_workshop", class_name = "UIWorkshopUpgrade", method_name = "CollectUpgradekits" },
+	{ module_name = "item_cooking", class_name = "UICook", method_name = "Load_ActorItems" },
+	{ module_name = "item_cooking", class_name = "UICook", method_name = "CollectValidItems" },
+	{ module_name = "item_repair", class_name = "UIRepair", method_name = "InitInventory" },
+	{ module_name = "item_repair", class_name = "UIRepair", method_name = "CollectValidItems" },
+}
+
+---@type EllionTraderBankingCraftingSettings
+local settings = {}
+local installed_method_wrappers = {}
+local installed_stash_range_wrapper = nil
+local active_stash_box_ids = nil
+local is_run_active = false
+local callbacks_installed = false
+
+---Prints one log line with the mod prefix. The message is built here with string.format inside pcall, then printf gets it with no extra args.
+---@param level_symbol string|nil "~" for warnings and fallbacks, "!" for errors, nil for plain info
+---@param format_text string format string of the message, with %s placeholders only
+---@param ... any values for the placeholders of format_text
+---@return nil
+local function log_line(level_symbol, format_text, ...)
+	local format_ok, message_text = pcall(string.format, format_text, ...)
+	if not format_ok then
+		message_text = tostring(format_text)
+	end
+	local line_prefix = "[TraderBanking] "
+	if level_symbol then
+		line_prefix = level_symbol .. " " .. line_prefix
+	end
+	printf(line_prefix .. message_text)
+end
+
+---Prints a trace line only when the debug_logging option is on.
+---@param format_text string format string of the message, with %s placeholders only
+---@param ... any values for the placeholders of format_text
+---@return nil
+local function debug_log_line(format_text, ...)
+	if settings.debug_logging == true then
+		log_line(nil, format_text, ...)
+	end
+end
+
+---Finds the default of an option in an MCM group list, walking nested groups too.
+---@param option_groups table[] MCM "gr" list
+---@param option_id string id of the option
+---@return any default_value default of the option, nil when it is not found
+local function find_option_default(option_groups, option_id)
+	for _, option in ipairs(option_groups) do
+		if option.id == option_id and option.def ~= nil then
+			return option.def
+		end
+		if option.gr then
+			local nested_default = find_option_default(option.gr, option_id)
+			if nested_default ~= nil then
+				return nested_default
+			end
+		end
+	end
+	return nil
+end
+
+---Finds the option list of a page in the MCM page list.
+---@param option_groups table[] MCM "gr" list of the menu
+---@param page_id string id of the page
+---@return table[]|nil page_options "gr" list of the page, nil when the page is not found
+local function find_page_options(option_groups, page_id)
+	for _, page in ipairs(option_groups) do
+		if page.id == page_id and page.gr then
+			return page.gr
+		end
+	end
+	return nil
+end
+
+---Builds the settings: op table defaults of ellion_trader_banking_mcm, overridden by the current MCM values when MCM is present.
+---@return EllionTraderBankingCraftingSettings loaded_settings current settings
+local function load_settings()
+	local loaded_settings = {}
+	local mcm_module = ellion_trader_banking_mcm
+	local option_groups = mcm_module and mcm_module.op and mcm_module.op.gr
+	for _, setting_page in ipairs(SETTING_PAGES) do
+		local page_options = option_groups and find_page_options(option_groups, setting_page.page_id)
+		for _, setting_id in ipairs(setting_page.setting_ids) do
+			if page_options then
+				loaded_settings[setting_id] = find_option_default(page_options, setting_id)
+			end
+			if ui_mcm then
+				local read_ok, option_value = pcall(ui_mcm.get, MCM_PATH_PREFIX .. setting_page.page_id .. "/" .. setting_id)
+				if read_ok and option_value ~= nil then
+					loaded_settings[setting_id] = option_value
+				end
+			end
+		end
+	end
+	return loaded_settings
+end
+
+---Reloads the settings from the MCM values, or from the defaults when MCM is absent. A failure keeps the previous settings.
+---@return nil
+local function reload_settings()
+	local load_ok, settings_or_error = pcall(load_settings)
+	if not load_ok then
+		log_line("!", "crafting settings could not be read: %s", tostring(settings_or_error))
+		return
+	end
+	settings = settings_or_error
+end
+
+---Returns the bank box id of a trader when its stash may be used for crafting: owned, trader alive and online within craft_range, box online.
+---@param trader_id string specific_character id of the bank trader
+---@param actor_position vector position of the actor
+---@param craft_range number largest distance in metres between the actor and the trader
+---@return integer|nil box_id id of the usable bank box, nil when the stash of the trader can't be used
+local function get_usable_box_id(trader_id, actor_position, craft_range)
+	if not ellion_trader_banking.is_bank_owned(trader_id) then
+		return nil
+	end
+	if ellion_trader_banking.is_bank_trader_alive(trader_id) ~= true then
+		return nil
+	end
+	local trader_server_id = ellion_trader_banking.get_bank_trader_server_object_id(trader_id)
+	local trader_object = trader_server_id and level.object_by_id(trader_server_id)
+	if not trader_object then
+		return nil
+	end
+	if trader_object:position():distance_to(actor_position) > craft_range then
+		return nil
+	end
+	local box_id = ellion_trader_banking.get_bank_box_id(trader_id, false)
+	if box_id == nil or level.object_by_id(box_id) == nil then
+		return nil
+	end
+	return box_id
+end
+
+---Returns the ids of the bank boxes that crafting windows may use now: the feature is on, the bank is owned, its trader is alive, online and within craft_range of the actor, and the box is online. Ids only, no game objects.
+---@return integer[] box_ids ids of the usable bank boxes, empty when none
+function get_qualifying_box_ids()
+	local box_ids = {}
+	if settings.craft_enabled ~= true then
+		return box_ids
+	end
+	local craft_range = tonumber(settings.craft_range)
+	if not craft_range or not db.actor then
+		return box_ids
+	end
+	local actor_position = db.actor:position()
+	for trader_id in pairs(ellion_trader_banking.bank_traders) do
+		local box_id = get_usable_box_id(trader_id, actor_position, craft_range)
+		if box_id then
+			table.insert(box_ids, box_id)
+		end
+	end
+	return box_ids
+end
+
+---Packs all values with their count, so nil values are kept.
+---@param ... any values to pack
+---@return table packed_values the values at 1 to n, with n the count
+local function pack_values(...)
+	return { n = select("#", ...), ... }
+end
+
+---Rethrows the error of a packed pcall result, or returns its values.
+---@param call_results table packed result of pcall: success flag at 1, then the return values or the error
+---@return any ... the return values of the call
+local function finish_run(call_results)
+	if not call_results[1] then
+		error(call_results[2], 0)
+	end
+	return unpack(call_results, 2, call_results.n)
+end
+
+---Adds the active bank box ids that are not already in the stash id list. Runs under pcall through append_active_box_ids.
+---@param stash_ids integer[] stash ids returned by GetStashesInRange, changed in place
+---@param box_ids integer[] bank box ids to add
+---@return nil
+local function add_missing_box_ids(stash_ids, box_ids)
+	local listed_ids = {}
+	for _, stash_id in pairs(stash_ids) do
+		listed_ids[stash_id] = true
+	end
+	for _, box_id in ipairs(box_ids) do
+		if not listed_ids[box_id] then
+			table.insert(stash_ids, box_id)
+			listed_ids[box_id] = true
+		end
+	end
+end
+
+---Adds the active bank box ids to the result of GetStashesInRange while a wrapped crafting method runs, and passes all its return values through.
+---@param stash_ids any first return value of GetStashesInRange, the list of stash ids
+---@param ... any further return values of GetStashesInRange
+---@return any ... the return values of GetStashesInRange, with the bank box ids added to the list
+local function append_active_box_ids(stash_ids, ...)
+	if active_stash_box_ids and type(stash_ids) == "table" then
+		local append_ok, append_error = pcall(add_missing_box_ids, stash_ids, active_stash_box_ids)
+		if not append_ok then
+			log_line("!", "adding trader stashes to the nearby stashes failed: %s", tostring(append_error))
+		end
+	end
+	return stash_ids, ...
+end
+
+---Wraps the global GetStashesInRange of Craft From Stashes once, when it exists.
+---@return nil
+local function install_stash_range_hook()
+	if installed_stash_range_wrapper then
+		return
+	end
+	local original_get_stashes_in_range = rawget(_G, "GetStashesInRange")
+	if type(original_get_stashes_in_range) ~= "function" then
+		return
+	end
+	---Calls the original GetStashesInRange once with the same args, adding the active bank box ids during a wrapped crafting method.
+	---@param ... any arguments of GetStashesInRange
+	---@return any ... the return values of the original GetStashesInRange
+	local function stash_range_wrapper(...)
+		return append_active_box_ids(original_get_stashes_in_range(...))
+	end
+	_G.GetStashesInRange = stash_range_wrapper
+	installed_stash_range_wrapper = stash_range_wrapper
+	debug_log_line("GetStashesInRange wrapped for trader stashes")
+end
+
+---Builds a stand-in for the actor that also lists the items of the bank boxes. iterate_inventory goes through the actor, then the boxes; object falls back to the boxes; every other method is forwarded to the real actor.
+---@param real_actor game_object the actor
+---@param box_ids integer[] ids of the bank boxes to include
+---@return table actor_proxy the stand-in for db.actor
+local function build_actor_proxy(real_actor, box_ids)
+	local forwarded_methods = {}
+
+	---Iterates the actor inventory, then the items of every bank box, with the same callback and argument. Stops when the callback returns true.
+	---@param _ table the actor proxy
+	---@param item_callback function callback of iterate_inventory, called with the argument and the item
+	---@param callback_argument any argument passed to the callback
+	---@return nil
+	local function proxy_iterate_inventory(_, item_callback, callback_argument)
+		local stop_requested = false
+		---Calls the callback and records a stop request.
+		---@param ... any arguments of the iteration callback
+		---@return any callback_result the return value of the callback
+		local function forward_item(...)
+			local callback_result = item_callback(...)
+			if callback_result == true then
+				stop_requested = true
+			end
+			return callback_result
+		end
+		real_actor:iterate_inventory(forward_item, callback_argument)
+		for _, box_id in ipairs(box_ids) do
+			if stop_requested then
+				return
+			end
+			local box_object = level.object_by_id(box_id)
+			if box_object then
+				box_object:iterate_inventory_box(forward_item, callback_argument)
+			end
+		end
+	end
+
+	---Returns the actor item of a section, or else the first item of that section in the bank boxes.
+	---@param _ table the actor proxy
+	---@param item_key any section name or other key passed to object
+	---@return game_object|nil item_object the item found, nil when there is none
+	local function proxy_object(_, item_key)
+		local found_item = real_actor:object(item_key)
+		if found_item or type(item_key) ~= "string" then
+			return found_item
+		end
+		---Keeps the first box item of the wanted section.
+		---@param _ any argument of iterate_inventory_box
+		---@param box_item game_object an item in the bank box
+		---@return nil
+		local function find_item(_, box_item)
+			if not found_item and box_item:section() == item_key then
+				found_item = box_item
+			end
+		end
+		for _, box_id in ipairs(box_ids) do
+			if found_item then
+				break
+			end
+			local box_object = level.object_by_id(box_id)
+			if box_object then
+				box_object:iterate_inventory_box(find_item, box_object)
+			end
+		end
+		return found_item
+	end
+
+	---Returns the proxy member for a key: the two box-aware methods, or a method forwarding to the real actor.
+	---@param _ table the actor proxy
+	---@param member_key any key looked up on db.actor
+	---@return any member the method or value for the key
+	local function proxy_index(_, member_key)
+		if member_key == "iterate_inventory" then
+			return proxy_iterate_inventory
+		end
+		if member_key == "object" then
+			return proxy_object
+		end
+		local cached_method = forwarded_methods[member_key]
+		if cached_method then
+			return cached_method
+		end
+		local actor_member = real_actor[member_key]
+		if type(actor_member) ~= "function" then
+			return actor_member
+		end
+		---Calls the actor method with the real actor as self.
+		---@param _ table the actor proxy
+		---@param ... any arguments of the method
+		---@return any ... the return values of the actor method
+		local function forward_method(_, ...)
+			return actor_member(real_actor, ...)
+		end
+		forwarded_methods[member_key] = forward_method
+		return forward_method
+	end
+
+	return setmetatable({}, { __index = proxy_index })
+end
+
+---Runs a crafting method with db.actor replaced by a stand-in that also lists the items of the bank boxes. db.actor is always restored.
+---@param box_ids integer[] ids of the usable bank boxes
+---@param original_function function the original method
+---@param ... any arguments of the method
+---@return any ... the return values of the original method
+local function run_with_actor_proxy(box_ids, original_function, ...)
+	local real_actor = db.actor
+	local build_ok, proxy_or_error = pcall(build_actor_proxy, real_actor, box_ids)
+	if not build_ok then
+		log_line("!", "trader stash actor proxy failed, crafting uses the inventory only: %s", tostring(proxy_or_error))
+		return original_function(...)
+	end
+	db.actor = proxy_or_error
+	is_run_active = true
+	local call_results = pack_values(pcall(original_function, ...))
+	db.actor = real_actor
+	is_run_active = false
+	return finish_run(call_results)
+end
+
+---Runs a crafting method while GetStashesInRange adds the bank boxes to the nearby stashes. The active list is always cleared.
+---@param box_ids integer[] ids of the usable bank boxes
+---@param original_function function the original method
+---@param ... any arguments of the method
+---@return any ... the return values of the original method
+local function run_with_stash_range_list(box_ids, original_function, ...)
+	active_stash_box_ids = box_ids
+	is_run_active = true
+	local call_results = pack_values(pcall(original_function, ...))
+	active_stash_box_ids = nil
+	is_run_active = false
+	return finish_run(call_results)
+end
+
+---Calls original_function exactly once with the same args, letting it see the items of the nearby trader stashes. Uses Craft From Stashes' GetStashesInRange when present, else a stand-in for db.actor. Errors of the original are rethrown.
+---@param original_function function the original method
+---@param ... any arguments of the method
+---@return any ... the return values of the original method
+function run_with_trader_stash_items(original_function, ...)
+	if is_run_active then
+		return original_function(...)
+	end
+	local query_ok, box_ids_or_error = pcall(get_qualifying_box_ids)
+	if not query_ok then
+		log_line("!", "finding the usable trader stashes failed, crafting uses the inventory only: %s", tostring(box_ids_or_error))
+		return original_function(...)
+	end
+	if #box_ids_or_error == 0 then
+		return original_function(...)
+	end
+	debug_log_line("crafting window uses %s trader stashes", tostring(#box_ids_or_error))
+	local install_ok, install_error = pcall(install_stash_range_hook)
+	if not install_ok then
+		log_line("!", "wrapping GetStashesInRange failed: %s", tostring(install_error))
+	end
+	if installed_stash_range_wrapper then
+		return run_with_stash_range_list(box_ids_or_error, original_function, ...)
+	end
+	return run_with_actor_proxy(box_ids_or_error, original_function, ...)
+end
+
+---Calls original_function exactly once with the same args, letting it see the items of the nearby trader stashes only through Craft From Stashes' GetStashesInRange. Without our GetStashesInRange wrapper or usable stashes, the original runs alone. Errors of the original are rethrown.
+---@param original_function function the original method
+---@param ... any arguments of the method
+---@return any ... the return values of the original method
+local function run_with_trader_stash_range_only(original_function, ...)
+	if is_run_active then
+		return original_function(...)
+	end
+	local install_ok, install_error = pcall(install_stash_range_hook)
+	if not install_ok then
+		log_line("!", "wrapping GetStashesInRange failed: %s", tostring(install_error))
+	end
+	if not installed_stash_range_wrapper then
+		return original_function(...)
+	end
+	local query_ok, box_ids_or_error = pcall(get_qualifying_box_ids)
+	if not query_ok then
+		log_line("!", "finding the usable trader stashes failed, crafting uses the inventory only: %s", tostring(box_ids_or_error))
+		return original_function(...)
+	end
+	if #box_ids_or_error == 0 then
+		return original_function(...)
+	end
+	debug_log_line("craft consumes from %s trader stashes", tostring(#box_ids_or_error))
+	return run_with_stash_range_list(box_ids_or_error, original_function, ...)
+end
+
+---Builds the wrapper of one crafting method around its current value.
+---@param hook_target EllionTraderBankingCraftingHookTarget the method to wrap
+---@param original_method function the current value of the method
+---@return function method_wrapper the wrapper to install
+local function build_method_wrapper(hook_target, original_method)
+	if hook_target.skips_result_call then
+		---Runs the method with the trader stash items, except for a result call, which runs the original only.
+		---@param self table the window
+		---@param item_index any first argument of the method
+		---@param item_section any second argument of the method
+		---@param item_amount any third argument of the method
+		---@param is_result any fourth argument of the method, truthy for the result item
+		---@param ... any further arguments of the method
+		---@return any ... the return values of the original method
+		return function(self, item_index, item_section, item_amount, is_result, ...)
+			if is_result then
+				return original_method(self, item_index, item_section, item_amount, is_result, ...)
+			end
+			return run_with_trader_stash_items(original_method, self, item_index, item_section, item_amount, is_result, ...)
+		end
+	end
+	if hook_target.stash_range_only then
+		---Runs the method with the trader stash items from GetStashesInRange only.
+		---@param ... any arguments of the method, self first
+		---@return any ... the return values of the original method
+		return function(...)
+			return run_with_trader_stash_range_only(original_method, ...)
+		end
+	end
+	---Runs the method with the trader stash items.
+	---@param ... any arguments of the method, self first
+	---@return any ... the return values of the original method
+	return function(...)
+		return run_with_trader_stash_items(original_method, ...)
+	end
+end
+
+---Wraps one crafting method when its class and method exist and the current value is not our wrapper.
+---@param hook_target EllionTraderBankingCraftingHookTarget the method to wrap
+---@return nil
+local function install_method_hook(hook_target)
+	local module_table = _G[hook_target.module_name]
+	local class_table = module_table and module_table[hook_target.class_name]
+	if not class_table then
+		return
+	end
+	local current_method = class_table[hook_target.method_name]
+	if type(current_method) ~= "function" then
+		return
+	end
+	local wrapper_key = hook_target.module_name .. "." .. hook_target.class_name .. "." .. hook_target.method_name
+	if installed_method_wrappers[wrapper_key] == current_method then
+		return
+	end
+	local method_wrapper = build_method_wrapper(hook_target, current_method)
+	class_table[hook_target.method_name] = method_wrapper
+	installed_method_wrappers[wrapper_key] = method_wrapper
+	debug_log_line("wrapped %s for trader stashes", wrapper_key)
+end
+
+---Wraps the crafting methods and GetStashesInRange where they are not wrapped yet. Safe to call again, it never wraps our own wrapper.
+---@return nil
+function install_hooks()
+	for _, hook_target in ipairs(HOOK_TARGETS) do
+		local install_ok, install_error = pcall(install_method_hook, hook_target)
+		if not install_ok then
+			log_line("!", "wrapping %s.%s.%s failed: %s", hook_target.module_name, hook_target.class_name, hook_target.method_name, tostring(install_error))
+		end
+	end
+	local stash_install_ok, stash_install_error = pcall(install_stash_range_hook)
+	if not stash_install_ok then
+		log_line("!", "wrapping GetStashesInRange failed: %s", tostring(stash_install_error))
+	end
+end
+
+---Engine callback actor_on_first_update. Reloads the settings and wraps again the methods that other mods replaced in their on_game_start.
+---@return nil
+local function on_actor_first_update()
+	reload_settings()
+	install_hooks()
+end
+
+---Engine callback on_option_change. Reloads the settings after an MCM change.
+---@return nil
+local function on_option_change()
+	reload_settings()
+end
+
+---Engine entry point. Registers the callbacks once, reloads the settings and wraps the crafting methods.
+---@return nil
+function on_game_start()
+	if not callbacks_installed then
+		RegisterScriptCallback("actor_on_first_update", on_actor_first_update)
+		RegisterScriptCallback("on_option_change", on_option_change)
+		callbacks_installed = true
+	end
+	reload_settings()
+	install_hooks()
+end

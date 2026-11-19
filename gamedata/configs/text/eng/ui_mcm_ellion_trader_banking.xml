@@ -8,6 +8,9 @@
 	<string id="ui_mcm_menu_depletion">
 		<text>Stash depletion</text>
 	</string>
+	<string id="ui_mcm_menu_crafting">
+		<text>Stash crafting</text>
+	</string>
 	<string id="ui_mcm_ellion_trader_banking_title">
 		<text>Trader Stashes</text>
 	</string>
@@ -66,6 +69,20 @@
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_placeable_safe_desc">
 		<text>Keeps stashes placed with Hideout Furniture safe from stash depletion. Off means they are at risk. The workshop storage has its own option, Keep workshop storage safe.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_crafting_craft_enabled">
+		<text>Craft from trader stash</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_crafting_craft_enabled_desc">
+		<text>Lets the crafting, repair, upgrade and cooking windows use the items in your trader stashes. A stash counts when you own it, its trader is alive and you are within the trader stash range of the trader.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_crafting_craft_range">
+		<text>Trader stash range</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_crafting_craft_range_desc">
+		<text>Largest distance in metres between you and the trader for crafting from the trader stash. Default 30.</text>
 	</string>
 
 	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_debug_logging">
