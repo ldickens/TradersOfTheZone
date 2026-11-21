@@ -763,21 +763,22 @@ end
 ---@return boolean succeeded True when the trim ran
 ---@return game_object|nil trader_object Live object, or nil when missing
 ---@return string|nil reason Failure reason, nil on success
+---@return integer removed_count Number of items released (0 on failure or when nothing was trimmed)
 function trim_now(id)
 	local stock_snapshot, trader_object, reason = snapshot_trader(id)
 	if not stock_snapshot then
-		return false, trader_object, reason or "error"
+		return false, trader_object, reason or "error", 0
 	end
-	local succeeded, error_message = pcall(
+	local succeeded, result = pcall(
 		trim_snapshot,
 		stock_snapshot,
 		trader_customizer_utils.trader_label(id, trader_object)
 	)
 	if not succeeded then
-		trader_customizer_utils.log_line("! [TraderCustomizer] trim failed for id %s: %s", tostring(id), tostring(error_message))
-		return false, trader_object, "error"
+		trader_customizer_utils.log_line("! [TraderCustomizer] trim failed for id %s: %s", tostring(id), tostring(result))
+		return false, trader_object, "error", 0
 	end
-	return true, trader_object, nil
+	return true, trader_object, nil, result or 0
 end
 
 -- ----------------------------------------------------------------------

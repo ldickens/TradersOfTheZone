@@ -25,7 +25,10 @@ local first_trade_fallback_enabled = true
 local legacy_save_loaded = false
 -- session only, not saved: traders whose trim reported not_trader, so the first-trade fallback does not retry them
 local not_trader_ids_this_session = {}
+local deferred_trade_open = {}
 local first_trade_installed = false
+local pre_trade_hook_installed = false
+local pre_trade_hook_warned = false
 
 --- Records that a trader has been trimmed at least once, so the first-trade fallback skips it.
 ---@param trader_id integer Game object id
@@ -282,6 +285,7 @@ end
 local function on_load_state(save_data)
 	customized_trader_ids = {}
 	not_trader_ids_this_session = {}
+	deferred_trade_open = {}
 	local saved_trader_ids = save_data[CUSTOMIZED_IDS_SAVE_KEY]
 	if type(saved_trader_ids) == "table" then
 		for _, trader_id in ipairs(saved_trader_ids) do
@@ -352,6 +356,105 @@ local function install_first_trade_fallback()
 	RegisterScriptCallback("GUI_on_show", on_first_trade_show)
 end
 
+--- Checks whether a trader needs trimming before the trade UI is initialized.
+---@param trader_id integer Game object id of the trader
+---@return boolean should_trim True when the trader should be trimmed before opening trade
+---@return boolean is_pending True when the trader was in the pending restock table
+---@return string|nil success_format Log format for a successful trim, or nil when no trim is needed
+local function should_trim_before_trade(trader_id)
+	if pending[trader_id] then
+		return true, true, "[TraderCustomizer] customized %s before trade open (fallback)"
+	elseif
+		trader_customizer.get_settings().enable
+		and first_trade_fallback_enabled
+		and not customized_trader_ids[trader_id]
+		and not not_trader_ids_this_session[trader_id]
+	then
+		return true, false, "~ [TraderCustomizer] %s was never seen restocking; customized before first trade"
+	end
+	return false, false, nil
+end
+
+--- Trims a trader before trade opens when needed and reports whether opening should be deferred by one tick.
+---@param trader_id integer Game object id of the trader
+---@return boolean should_defer True when items were released and trade open should wait one tick
+local function try_trim_before_trade(trader_id)
+	local should_trim, is_pending, success_format = should_trim_before_trade(trader_id)
+	if not should_trim then
+		return false
+	end
+	local succeeded, live_trader, reason, removed_count = trader_customizer.trim_now(trader_id)
+	if succeeded then
+		trader_customizer_utils.log_line(success_format, trader_customizer_utils.trader_label(trader_id, live_trader))
+		mark_customized(trader_id)
+		clear_pending(trader_id)
+		return (removed_count or 0) > 0
+	elseif reason == "not_trader" then
+		clear_pending(trader_id)
+		if not is_pending then
+			not_trader_ids_this_session[trader_id] = true
+		end
+		trader_customizer.trace("%s is not a trader, skipping", trader_customizer_utils.trader_label(trader_id, live_trader))
+		return false
+	else
+		trader_customizer_utils.log_line(
+			"~ [TraderCustomizer] %s trim before trade open failed (%s); will retry next trade open",
+			trader_customizer_utils.trader_label(trader_id, live_trader),
+			tostring(reason)
+		)
+		return false
+	end
+end
+
+--- Wraps ui_inventory.start once so traders needing customization are trimmed before TMode_Init populates the grid.
+---@return nil
+local function install_pre_trade_hook()
+	if pre_trade_hook_installed then
+		return
+	end
+	if not (ui_inventory and type(ui_inventory.start) == "function") then
+		if not pre_trade_hook_warned then
+			pre_trade_hook_warned = true
+			trader_customizer_utils.log_line("~ [TraderCustomizer] ui_inventory.start not found; pre-trade trim hook disabled")
+		end
+		return
+	end
+	pre_trade_hook_installed = true
+	local original_start = ui_inventory.start
+	ui_inventory.start = function(mode, trader_object, ...)
+		if
+			mode ~= "trade"
+			or not trader_object
+			or type(trader_object.id) ~= "function"
+			or (ui_inventory.GUI and ui_inventory.GUI:IsShown())
+		then
+			return original_start(mode, trader_object, ...)
+		end
+		local trader_id = trader_object:id()
+		if deferred_trade_open[trader_id] then
+			return
+		end
+		local hook_ok, should_defer = pcall(try_trim_before_trade, trader_id)
+		if not hook_ok then
+			trader_customizer_utils.log_line("! [TraderCustomizer] pre-trade hook failed: %s", tostring(should_defer))
+			return original_start(mode, trader_object, ...)
+		end
+		if should_defer then
+			deferred_trade_open[trader_id] = true
+			CreateTimeEvent("trader_customizer" .. trader_id .. "_open", "trader_customizer" .. trader_id .. "_open", 0, function()
+				deferred_trade_open[trader_id] = nil
+				local reopened_trader = level.object_by_id(trader_id)
+				if reopened_trader and reopened_trader:alive() and db.actor and db.actor:alive() then
+					original_start("trade", reopened_trader)
+				end
+				return true
+			end)
+			return
+		end
+		return original_start(mode, trader_object, ...)
+	end
+end
+
 local restock_hook_installed = false
 local hook_warned = false
 
@@ -367,6 +470,7 @@ end
 ---@return nil
 function install_restock_hook()
 	install_first_trade_fallback()
+	install_pre_trade_hook()
 	if restock_hook_installed then
 		return
 	end
