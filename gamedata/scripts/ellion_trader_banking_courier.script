@@ -68,52 +68,59 @@ bank_trader_levels = {
 	jup_depo_isg_leader = "jupiter",
 }
 
-local SAVE_KEY = "ellion_trader_banking_courier"
-local BANK_BOX_SECTION = "ellion_bank_box"
-local SECONDS_PER_MINUTE = 60
-local SECONDS_PER_HOUR = 3600
-local POLL_REAL_INTERVAL_MS = 5000
-local NEWS_DELAY_MS = 0
-local NEWS_SHOW_MS = 10000
-local MESSAGE_SHOW_SECONDS = 3
-local FALLBACK_NEWS_ICON = "ui_iconsTotal_grouping"
-local FALLBACK_SENDER_NAME_ID = "st_ellion_courier_fallback_sender"
-local OFFER_NEWS_TEXT_ID = "st_ellion_courier_offer_news"
-local REMINDER_NEWS_TEXT_ID = "st_ellion_courier_reminder_news"
-local SHIPMENTS_BUTTON_NAME = "ellion_courier_shipments"
-local SHIPMENTS_UI_XML_FILE = "ui_ellion_trader_banking_courier.xml"
-local SHIPMENTS_BUTTON_XML_PATH = "shipments_button"
-local SHIPMENTS_BUTTON_GAP_PX = 4
-local SHIPMENT_BOX_SECTION = "ellion_shipment_box"
-local SHIPMENT_BAG_ID = "shipment_bag"
-local SHIPMENT_CONTAINER_XML_PATH = "shipment_cont"
-local SHIPMENT_LABEL_XML_PATH = "shipment_weight"
-local SHIPMENT_PROPERTY_NAMES = { "move", "move_all" }
-local SHIPMENT_WEIGHT_TEXT_ID = "st_ellion_courier_shipment_weight"
-local SHIPMENT_FULL_TEXT_ID = "st_ellion_courier_shipment_full"
-local SHIPMENT_BANK_FULL_TEXT_ID = "st_ellion_courier_shipment_bank_full"
-local SHIPMENT_BLOCKED_TEXT_ID = "st_ellion_courier_shipment_blocked_item"
-local SHIPMENT_LABEL_HEIGHT_PX = 18
-local SHIPMENT_GAP_PX = 4
-local SHIPMENT_HEIGHT_RATIO = 0.4
-local SHIPMENT_SEPARATOR_HEIGHT_PX = 2
-local SHIPMENT_HEADER_HEIGHT_PX = 26
-local SHIPMENT_SEPARATOR_XML_PATH = "shipment_separator"
-local SHIPMENT_DESTINATION_XML_PATH = "shipment_destination"
-local SHIPMENT_DESTINATION_NAME = "ellion_courier_shipment_destination"
-local SHIPMENT_SEND_XML_PATH = "shipment_send"
-local SHIPMENT_FEE_XML_PATH = "shipment_fee"
-local SEND_BUTTON_TEXT_ID = "st_ellion_courier_send_button"
-local DESTINATION_NONE_TEXT_ID = "st_ellion_courier_destination_none"
-local DESTINATION_ENTRY_TEXT_ID = "st_ellion_courier_destination_entry"
-local FEE_ETA_TEXT_ID = "st_ellion_courier_fee_eta"
-local DESTINATION_MIN_GOODWILL = -1000
-local SHIPMENT_OBJECT_WAIT_MS = 5000
-local RETRY_SYNC_INTERVAL_MS = 100
-local REFUSAL_MESSAGE_INTERVAL_MS = 1000
-local BOX_RAISE_METERS = 50
-local TRANSIT_BOX_SECTION = "ellion_transit_box"
-local SHIPMENT_SEND_NAME = "ellion_courier_shipment_send"
+local COURIER_CONFIG = {
+	SAVE_KEY = "ellion_trader_banking_courier",
+	BANK_BOX_SECTION = "ellion_bank_box",
+	SECONDS_PER_MINUTE = 60,
+	SECONDS_PER_HOUR = 3600,
+	POLL_REAL_INTERVAL_MS = 5000,
+	NEWS_DELAY_MS = 0,
+	NEWS_SHOW_MS = 10000,
+	MESSAGE_SHOW_SECONDS = 3,
+	FALLBACK_NEWS_ICON = "ui_iconsTotal_grouping",
+	SHIPMENT_BOX_SECTION = "ellion_shipment_box",
+	DESTINATION_MIN_GOODWILL = -1000,
+	SHIPMENT_OBJECT_WAIT_MS = 5000,
+	RETRY_SYNC_INTERVAL_MS = 100,
+	REFUSAL_MESSAGE_INTERVAL_MS = 1000,
+	BOX_RAISE_METERS = 50,
+	TRANSIT_BOX_SECTION = "ellion_transit_box",
+	UNDERWAY_SHIPMENT_STATUSES = { loading = true, in_transit = true, returning = true },
+}
+local COURIER_TEXT_IDS = {
+	FALLBACK_SENDER_NAME_ID = "st_ellion_courier_fallback_sender",
+	OFFER_NEWS_TEXT_ID = "st_ellion_courier_offer_news",
+	REMINDER_NEWS_TEXT_ID = "st_ellion_courier_reminder_news",
+	SHIPMENT_WEIGHT_TEXT_ID = "st_ellion_courier_shipment_weight",
+	SHIPMENT_FULL_TEXT_ID = "st_ellion_courier_shipment_full",
+	SHIPMENT_BANK_FULL_TEXT_ID = "st_ellion_courier_shipment_bank_full",
+	SHIPMENT_BLOCKED_TEXT_ID = "st_ellion_courier_shipment_blocked_item",
+	SEND_BUTTON_TEXT_ID = "st_ellion_courier_send_button",
+	DESTINATION_NONE_TEXT_ID = "st_ellion_courier_destination_none",
+	DESTINATION_ENTRY_TEXT_ID = "st_ellion_courier_destination_entry",
+	FEE_ETA_TEXT_ID = "st_ellion_courier_fee_eta",
+}
+local SHIPMENT_UI_CONSTANTS = {
+	SHIPMENTS_BUTTON_NAME = "ellion_courier_shipments",
+	SHIPMENTS_UI_XML_FILE = "ui_ellion_trader_banking_courier.xml",
+	SHIPMENTS_BUTTON_XML_PATH = "shipments_button",
+	SHIPMENTS_BUTTON_GAP_PX = 4,
+	SHIPMENT_BAG_ID = "shipment_bag",
+	SHIPMENT_CONTAINER_XML_PATH = "shipment_cont",
+	SHIPMENT_LABEL_XML_PATH = "shipment_weight",
+	SHIPMENT_PROPERTY_NAMES = { "move", "move_all" },
+	SHIPMENT_LABEL_HEIGHT_PX = 18,
+	SHIPMENT_GAP_PX = 4,
+	SHIPMENT_HEIGHT_RATIO = 0.4,
+	SHIPMENT_SEPARATOR_HEIGHT_PX = 2,
+	SHIPMENT_HEADER_HEIGHT_PX = 26,
+	SHIPMENT_SEPARATOR_XML_PATH = "shipment_separator",
+	SHIPMENT_DESTINATION_XML_PATH = "shipment_destination",
+	SHIPMENT_DESTINATION_NAME = "ellion_courier_shipment_destination",
+	SHIPMENT_SEND_XML_PATH = "shipment_send",
+	SHIPMENT_FEE_XML_PATH = "shipment_fee",
+	SHIPMENT_SEND_NAME = "ellion_courier_shipment_send",
+}
 local SHIPMENT_EVENT = { group = "ellion_trader_banking_courier", send_prefix = "send_", deliver_prefix = "deliver_", tick_seconds = 0.25, timeout_ms = 10000 }
 local SHIPMENT_TEXT_IDS = {
 	shipments_button = "st_ellion_courier_shipments_button",
@@ -128,7 +135,6 @@ local SHIPMENT_TEXT_IDS = {
 	return_hostile_pda = "st_ellion_courier_return_hostile_pda",
 	returned_pda = "st_ellion_courier_returned_pda",
 }
-local UNDERWAY_SHIPMENT_STATUSES = { loading = true, in_transit = true, returning = true }
 
 --- Public settings of the courier. Monkey-patch example, in on_game_start of your own script:
 --- ellion_trader_banking_courier.courier_settings.unlock_goodwill = 800
@@ -422,11 +428,11 @@ end
 ---@return string sender_name caption of the message: the trader name, or the fallback
 ---@return string sender_icon texture name of the icon: the trader icon, or the fallback
 local function read_trader_display(trader_id)
-	local fallback_name = game.translate_string(FALLBACK_SENDER_NAME_ID)
+	local fallback_name = game.translate_string(COURIER_TEXT_IDS.FALLBACK_SENDER_NAME_ID)
 	local read_ok, read_name_or_error, read_icon = pcall(read_trader_name_and_icon, trader_id)
 	if not read_ok then
 		log_line("~", "name and icon of trader %s can't be read, the fallback is used: %s", tostring(trader_id), tostring(read_name_or_error))
-		return fallback_name, FALLBACK_NEWS_ICON
+		return fallback_name, COURIER_CONFIG.FALLBACK_NEWS_ICON
 	end
 	if (read_name_or_error == nil or read_name_or_error == "") and not name_fallback_warned_ids[trader_id] then
 		name_fallback_warned_ids[trader_id] = true
@@ -436,7 +442,7 @@ local function read_trader_display(trader_id)
 	if read_name_or_error ~= nil and read_name_or_error ~= "" then
 		sender_name = read_name_or_error
 	end
-	local sender_icon = FALLBACK_NEWS_ICON
+	local sender_icon = COURIER_CONFIG.FALLBACK_NEWS_ICON
 	if read_icon ~= nil and read_icon ~= "" then
 		sender_icon = read_icon
 	end
@@ -467,7 +473,7 @@ local function send_courier_news(trader_id, text_id, ...)
 		return false
 	end
 	local sender_name, sender_icon = read_trader_display(trader_id)
-	db.actor:give_game_news(sender_name, format_courier_text(text_id, ...), sender_icon, NEWS_DELAY_MS, NEWS_SHOW_MS)
+	db.actor:give_game_news(sender_name, format_courier_text(text_id, ...), sender_icon, COURIER_CONFIG.NEWS_DELAY_MS, COURIER_CONFIG.NEWS_SHOW_MS)
 	return true
 end
 
@@ -499,7 +505,7 @@ local function check_faction(faction_community, now_game_time)
 	if not faction_record.offer_sent then
 		local faction_goodwill = ellion_trader_banking.get_faction_goodwill(faction_community)
 		if faction_goodwill >= courier_settings.unlock_goodwill then
-			if send_courier_news(sender_trader_id, OFFER_NEWS_TEXT_ID) then
+			if send_courier_news(sender_trader_id, COURIER_TEXT_IDS.OFFER_NEWS_TEXT_ID) then
 				faction_record.offer_sent = true
 				faction_record.last_reminder_time = game_time_to_clock_table(now_game_time)
 				log_line(nil, "courier offer sent for faction %s from trader %s", tostring(faction_community), tostring(sender_trader_id))
@@ -507,9 +513,9 @@ local function check_faction(faction_community, now_game_time)
 		end
 		return
 	end
-	local reminder_seconds = courier_settings.reminder_interval_hours * SECONDS_PER_HOUR
+	local reminder_seconds = courier_settings.reminder_interval_hours * COURIER_CONFIG.SECONDS_PER_HOUR
 	if is_interval_due(faction_record.last_reminder_time, reminder_seconds, now_game_time) then
-		if send_courier_news(sender_trader_id, REMINDER_NEWS_TEXT_ID) then
+		if send_courier_news(sender_trader_id, COURIER_TEXT_IDS.REMINDER_NEWS_TEXT_ID) then
 			faction_record.last_reminder_time = game_time_to_clock_table(now_game_time)
 			log_line(nil, "courier reminder sent for faction %s from trader %s", tostring(faction_community), tostring(sender_trader_id))
 		end
@@ -542,7 +548,7 @@ local function run_periodic_check()
 		return
 	end
 	local now_game_time = game.get_game_time()
-	local interval_seconds = courier_settings.check_interval_minutes * SECONDS_PER_MINUTE
+	local interval_seconds = courier_settings.check_interval_minutes * COURIER_CONFIG.SECONDS_PER_MINUTE
 	if not is_interval_due(courier_data.last_check_time, interval_seconds, now_game_time) then
 		return
 	end
@@ -560,7 +566,7 @@ local function on_actor_update()
 	if now_ms < next_poll_ms then
 		return
 	end
-	next_poll_ms = now_ms + POLL_REAL_INTERVAL_MS
+	next_poll_ms = now_ms + COURIER_CONFIG.POLL_REAL_INTERVAL_MS
 	run_guarded("actor_on_update", run_periodic_check)
 	run_guarded("courier shipment poll", run_shipment_poll)
 end
@@ -673,7 +679,7 @@ local function evaluate_shipments_visible(inventory_window)
 		return false
 	end
 	local partner_object = inventory_window:GetPartner()
-	if not partner_object or partner_object:section() ~= BANK_BOX_SECTION then
+	if not partner_object or partner_object:section() ~= COURIER_CONFIG.BANK_BOX_SECTION then
 		return false
 	end
 	local trader_id = find_bank_trader_id_of_box(partner_object:id())
@@ -728,19 +734,19 @@ end
 ---@param original_rect EllionTraderBankingRect rectangle of the bank container before the shipment pane
 ---@return EllionTraderBankingPaneLayout pane_layout rectangles of the header row, info row, shipment container, separator and bank container
 local function compute_pane_layout(original_rect)
-	local shipment_height = math.floor(original_rect.height * SHIPMENT_HEIGHT_RATIO)
-	local fixed_height = 4 * SHIPMENT_GAP_PX + SHIPMENT_SEPARATOR_HEIGHT_PX + SHIPMENT_HEADER_HEIGHT_PX + SHIPMENT_LABEL_HEIGHT_PX
+	local shipment_height = math.floor(original_rect.height * SHIPMENT_UI_CONSTANTS.SHIPMENT_HEIGHT_RATIO)
+	local fixed_height = 4 * SHIPMENT_UI_CONSTANTS.SHIPMENT_GAP_PX + SHIPMENT_UI_CONSTANTS.SHIPMENT_SEPARATOR_HEIGHT_PX + SHIPMENT_UI_CONSTANTS.SHIPMENT_HEADER_HEIGHT_PX + SHIPMENT_UI_CONSTANTS.SHIPMENT_LABEL_HEIGHT_PX
 	local bank_height = original_rect.height - shipment_height - fixed_height
 	local header_top = original_rect.y
-	local label_top = header_top + SHIPMENT_HEADER_HEIGHT_PX + SHIPMENT_GAP_PX
-	local shipment_top = label_top + SHIPMENT_LABEL_HEIGHT_PX + SHIPMENT_GAP_PX
-	local separator_top = shipment_top + shipment_height + SHIPMENT_GAP_PX
-	local bank_top = separator_top + SHIPMENT_SEPARATOR_HEIGHT_PX + SHIPMENT_GAP_PX
+	local label_top = header_top + SHIPMENT_UI_CONSTANTS.SHIPMENT_HEADER_HEIGHT_PX + SHIPMENT_UI_CONSTANTS.SHIPMENT_GAP_PX
+	local shipment_top = label_top + SHIPMENT_UI_CONSTANTS.SHIPMENT_LABEL_HEIGHT_PX + SHIPMENT_UI_CONSTANTS.SHIPMENT_GAP_PX
+	local separator_top = shipment_top + shipment_height + SHIPMENT_UI_CONSTANTS.SHIPMENT_GAP_PX
+	local bank_top = separator_top + SHIPMENT_UI_CONSTANTS.SHIPMENT_SEPARATOR_HEIGHT_PX + SHIPMENT_UI_CONSTANTS.SHIPMENT_GAP_PX
 	return {
-		header = { x = original_rect.x, y = header_top, width = original_rect.width, height = SHIPMENT_HEADER_HEIGHT_PX },
-		label = { x = original_rect.x, y = label_top, width = original_rect.width, height = SHIPMENT_LABEL_HEIGHT_PX },
+		header = { x = original_rect.x, y = header_top, width = original_rect.width, height = SHIPMENT_UI_CONSTANTS.SHIPMENT_HEADER_HEIGHT_PX },
+		label = { x = original_rect.x, y = label_top, width = original_rect.width, height = SHIPMENT_UI_CONSTANTS.SHIPMENT_LABEL_HEIGHT_PX },
 		shipment = { x = original_rect.x, y = shipment_top, width = original_rect.width, height = shipment_height },
-		separator = { x = original_rect.x, y = separator_top, width = original_rect.width, height = SHIPMENT_SEPARATOR_HEIGHT_PX },
+		separator = { x = original_rect.x, y = separator_top, width = original_rect.width, height = SHIPMENT_UI_CONSTANTS.SHIPMENT_SEPARATOR_HEIGHT_PX },
 		bank = { x = original_rect.x, y = bank_top, width = original_rect.width, height = bank_height },
 	}
 end
@@ -767,7 +773,7 @@ end
 ---@return boolean is_valid true when the server object exists, is a box and has the shipment box section
 local function is_saved_shipment_box_valid(box_id)
 	local saved_box = alife_object(box_id)
-	return saved_box ~= nil and IsInvbox(nil, saved_box:clsid()) and saved_box:section_name() == SHIPMENT_BOX_SECTION
+	return saved_box ~= nil and IsInvbox(nil, saved_box:clsid()) and saved_box:section_name() == COURIER_CONFIG.SHIPMENT_BOX_SECTION
 end
 
 ---Forces a shipment box strictly online, as the bank boxes are, so it stays loaded while the actor is away.
@@ -796,11 +802,11 @@ local function get_shipment_box_placement(trader_id)
 	local trader_server_object = trader_object_id and alife_object(trader_object_id)
 	if trader_server_object and is_on_other_level(trader_server_object) then
 		local trader_box_position = vec_set(trader_server_object.position)
-		trader_box_position.y = trader_box_position.y + BOX_RAISE_METERS
+		trader_box_position.y = trader_box_position.y + COURIER_CONFIG.BOX_RAISE_METERS
 		return trader_box_position, trader_server_object.m_level_vertex_id, trader_server_object.m_game_vertex_id
 	end
 	local box_position = vec_set(level.get_bounding_volume().min)
-	box_position.y = box_position.y + BOX_RAISE_METERS
+	box_position.y = box_position.y + COURIER_CONFIG.BOX_RAISE_METERS
 	return box_position, db.actor:level_vertex_id(), db.actor:game_vertex_id()
 end
 
@@ -820,7 +826,7 @@ local function get_shipment_box_id(trader_id, should_create)
 		log_line("!", "shipment box %s of trader %s is missing or not a box, its items are lost", tostring(saved_box_id), tostring(trader_id))
 	end
 	local box_position, box_level_vertex_id, box_game_vertex_id = get_shipment_box_placement(trader_id)
-	local new_box = alife_create(SHIPMENT_BOX_SECTION, box_position, box_level_vertex_id, box_game_vertex_id)
+	local new_box = alife_create(COURIER_CONFIG.SHIPMENT_BOX_SECTION, box_position, box_level_vertex_id, box_game_vertex_id)
 	if not new_box then
 		log_line("!", "could not create a shipment box for trader %s", tostring(trader_id))
 		return nil
@@ -912,7 +918,7 @@ end
 ---@return string|nil refusal_text_id string id of the refusal message, nil when the item may enter
 local function get_blocked_item_text_id(item_object)
 	if is_quest_section(item_object:section()) or is_courier_package(item_object:id()) then
-		return SHIPMENT_BLOCKED_TEXT_ID
+		return COURIER_TEXT_IDS.SHIPMENT_BLOCKED_TEXT_ID
 	end
 	return nil
 end
@@ -923,7 +929,7 @@ end
 ---@return nil
 local function show_shipment_message(text_id, value)
 	local now_ms = time_global()
-	if now_ms - last_refusal_message_ms < REFUSAL_MESSAGE_INTERVAL_MS then
+	if now_ms - last_refusal_message_ms < COURIER_CONFIG.REFUSAL_MESSAGE_INTERVAL_MS then
 		return
 	end
 	last_refusal_message_ms = now_ms
@@ -932,7 +938,7 @@ local function show_shipment_message(text_id, value)
 		log_line("!", "shipment message %s failed: %s", tostring(text_id), tostring(message_text_or_error))
 		return
 	end
-	actor_menu.set_msg(1, message_text_or_error, MESSAGE_SHOW_SECONDS)
+	actor_menu.set_msg(1, message_text_or_error, COURIER_CONFIG.MESSAGE_SHOW_SECONDS)
 end
 
 ---Returns the origin bank trader id of the shipment when the shipment pane is shown in a loot window whose partner is a bank box. Returns nil in every other case.
@@ -944,7 +950,7 @@ local function get_active_shipment_trader_id(inventory_window)
 		return nil
 	end
 	local partner_object = inventory_window:GetPartner()
-	if not partner_object or partner_object:section() ~= BANK_BOX_SECTION then
+	if not partner_object or partner_object:section() ~= COURIER_CONFIG.BANK_BOX_SECTION then
 		return nil
 	end
 	return shipment_pane.trader_id
@@ -957,7 +963,7 @@ local function get_bag_group(bag_name)
 	if bag_name == "npc_bag" then
 		return "npc"
 	end
-	if bag_name == SHIPMENT_BAG_ID then
+	if bag_name == SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID then
 		return "shipment"
 	end
 	return "actor"
@@ -986,7 +992,7 @@ local function get_bag_object(inventory_window, bag_name, trader_id)
 	if bag_name == "npc_bag" then
 		return inventory_window:GetPartner()
 	end
-	if bag_name == SHIPMENT_BAG_ID then
+	if bag_name == SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID then
 		return get_shipment_box_object(trader_id)
 	end
 	return nil
@@ -1062,8 +1068,8 @@ local function try_sync_shipment_cells(inventory_window, full_rebuild)
 		shipment_pane.next_retry_ms = nil
 	elseif shipment_pane.shipment_on == true and shipment_pane.pending_refresh_until_ms == nil then
 		local now_ms = time_global()
-		shipment_pane.pending_refresh_until_ms = now_ms + SHIPMENT_OBJECT_WAIT_MS
-		shipment_pane.next_retry_ms = now_ms + RETRY_SYNC_INTERVAL_MS
+		shipment_pane.pending_refresh_until_ms = now_ms + COURIER_CONFIG.SHIPMENT_OBJECT_WAIT_MS
+		shipment_pane.next_retry_ms = now_ms + COURIER_CONFIG.RETRY_SYNC_INTERVAL_MS
 	end
 end
 
@@ -1090,7 +1096,7 @@ local function retry_pending_shipment_sync(inventory_window)
 	if shipment_pane.next_retry_ms ~= nil and now_ms < shipment_pane.next_retry_ms then
 		return
 	end
-	shipment_pane.next_retry_ms = now_ms + RETRY_SYNC_INTERVAL_MS
+	shipment_pane.next_retry_ms = now_ms + COURIER_CONFIG.RETRY_SYNC_INTERVAL_MS
 	try_sync_shipment_cells(inventory_window, true)
 end
 
@@ -1168,7 +1174,7 @@ local function apply_pane_layout(inventory_window, is_pane_on)
 		shipment_pane.destination_dropdown:SetWndPos(vector2():set(header_rect.x, header_rect.y))
 		dropdown_width = shipment_pane.destination_dropdown:GetWidth()
 	end
-	local space_for_send_width = header_rect.width - dropdown_width - SHIPMENT_GAP_PX
+	local space_for_send_width = header_rect.width - dropdown_width - SHIPMENT_UI_CONSTANTS.SHIPMENT_GAP_PX
 	local send_width = math.max(0, math.min(courier_settings.button_width, space_for_send_width))
 	if shipment_pane.send_button then
 		shipment_pane.send_button:SetWndRect(to_frect({
@@ -1212,7 +1218,7 @@ local function update_shipment_label(inventory_window, precomputed_trader_id, pr
 		stored_weight_kg = sum_box_weight(get_shipment_box_object(trader_id))
 	end
 	local capacity_kg = get_shipment_capacity_kg(trader_id)
-	local format_ok, label_text_or_error = pcall(string.format, game.translate_string(SHIPMENT_WEIGHT_TEXT_ID), string.format("%.1f", stored_weight_kg), tostring(capacity_kg))
+	local format_ok, label_text_or_error = pcall(string.format, game.translate_string(COURIER_TEXT_IDS.SHIPMENT_WEIGHT_TEXT_ID), string.format("%.1f", stored_weight_kg), tostring(capacity_kg))
 	if not format_ok then
 		log_line("!", "shipment weight text failed: %s", tostring(label_text_or_error))
 		return
@@ -1236,11 +1242,11 @@ local function build_shipment_move(inventory_window, item_or_id, from_bag, to_ba
 	end
 	local destination_bag = nil
 	local is_destination_allowed = true
-	if from_bag == SHIPMENT_BAG_ID then
+	if from_bag == SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID then
 		destination_bag = to_bag or "actor_bag"
 		is_destination_allowed = destination_bag == "actor_bag" or destination_bag == "npc_bag"
-	elseif to_bag == SHIPMENT_BAG_ID and (from_bag == "actor_bag" or from_bag == "actor_equ" or from_bag == "npc_bag") then
-		destination_bag = SHIPMENT_BAG_ID
+	elseif to_bag == SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID and (from_bag == "actor_bag" or from_bag == "actor_equ" or from_bag == "npc_bag") then
+		destination_bag = SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID
 	else
 		return nil
 	end
@@ -1297,7 +1303,7 @@ local function check_shipment_move(inventory_window, shipment_move)
 	if not trader_id then
 		return false
 	end
-	if shipment_move.to_bag == SHIPMENT_BAG_ID then
+	if shipment_move.to_bag == SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID then
 		for item_id in pairs(shipment_move.item_ids) do
 			local item_object = level.object_by_id(item_id)
 			if item_object then
@@ -1311,7 +1317,7 @@ local function check_shipment_move(inventory_window, shipment_move)
 		local capacity_kg = get_shipment_capacity_kg(trader_id)
 		local stored_weight_kg = sum_box_weight(get_shipment_box_object(trader_id))
 		if stored_weight_kg + shipment_move.weight_kg > capacity_kg then
-			show_shipment_message(SHIPMENT_FULL_TEXT_ID, capacity_kg)
+			show_shipment_message(COURIER_TEXT_IDS.SHIPMENT_FULL_TEXT_ID, capacity_kg)
 			return false
 		end
 		if shipment_move.from_bag == "actor_bag" or shipment_move.from_bag == "actor_equ" then
@@ -1323,7 +1329,7 @@ local function check_shipment_move(inventory_window, shipment_move)
 			local bank_stored_weight_kg = sum_box_weight(bank_object)
 			local bank_reserved_weight_kg = get_bank_reserved_weight_kg(trader_id)
 			if bank_stored_weight_kg + bank_reserved_weight_kg + shipment_move.weight_kg > bank_capacity_kg then
-				show_shipment_message(SHIPMENT_BANK_FULL_TEXT_ID, bank_capacity_kg)
+				show_shipment_message(COURIER_TEXT_IDS.SHIPMENT_BANK_FULL_TEXT_ID, bank_capacity_kg)
 				return false
 			end
 		end
@@ -1395,7 +1401,7 @@ function is_valid_destination(origin_trader_id, destination_trader_id)
 	if origin_faction ~= destination_faction and game_relations.is_factions_enemies(origin_faction, destination_faction) then
 		return false
 	end
-	return ellion_trader_banking.get_faction_goodwill(destination_faction) > DESTINATION_MIN_GOODWILL
+	return ellion_trader_banking.get_faction_goodwill(destination_faction) > COURIER_CONFIG.DESTINATION_MIN_GOODWILL
 end
 
 ---Returns why a bank trader is not a valid destination from an origin, with the same checks in the same order as is_valid_destination. Returns nil when the destination is valid.
@@ -1432,10 +1438,10 @@ local function get_destination_rejection_reason(origin_trader_id, destination_tr
 		return string.format("origin faction %s and destination faction %s are enemies", tostring(origin_faction), tostring(destination_faction))
 	end
 	local destination_goodwill = ellion_trader_banking.get_faction_goodwill(destination_faction)
-	if destination_goodwill > DESTINATION_MIN_GOODWILL then
+	if destination_goodwill > COURIER_CONFIG.DESTINATION_MIN_GOODWILL then
 		return nil
 	end
-	return string.format("goodwill with destination faction %s is %s, needs above %s", tostring(destination_faction), tostring(destination_goodwill), tostring(DESTINATION_MIN_GOODWILL))
+	return string.format("goodwill with destination faction %s is %s, needs above %s", tostring(destination_faction), tostring(destination_goodwill), tostring(COURIER_CONFIG.DESTINATION_MIN_GOODWILL))
 end
 
 ---Orders two destinations by level distance, then by name, then by trader id, so the order is stable.
@@ -1482,7 +1488,7 @@ local function build_destination_entry_text(origin_trader_id, destination_trader
 	local destination_name = read_trader_display(destination_trader_id)
 	local location_text = game.translate_string(bank_trader_levels[destination_trader_id])
 	local transit_hours = compute_transit_hours(get_known_level_distance(origin_trader_id, destination_trader_id))
-	local format_ok, entry_text_or_error = pcall(string.format, game.translate_string(DESTINATION_ENTRY_TEXT_ID), destination_name, location_text, tostring(transit_hours))
+	local format_ok, entry_text_or_error = pcall(string.format, game.translate_string(COURIER_TEXT_IDS.DESTINATION_ENTRY_TEXT_ID), destination_name, location_text, tostring(transit_hours))
 	if not format_ok then
 		log_line("!", "destination entry text of trader %s failed: %s", tostring(destination_trader_id), tostring(entry_text_or_error))
 		return destination_name
@@ -1539,7 +1545,7 @@ local function get_trader_box_placement(trader_id)
 		return nil, nil, nil
 	end
 	local box_position = vec_set(trader_server_object.position)
-	box_position.y = box_position.y + BOX_RAISE_METERS
+	box_position.y = box_position.y + COURIER_CONFIG.BOX_RAISE_METERS
 	return box_position, trader_server_object.m_level_vertex_id, trader_server_object.m_game_vertex_id
 end
 
@@ -1548,7 +1554,7 @@ end
 ---@return EllionTraderBankingShipment|nil underway_record the shipment underway from that origin, nil when none
 local function get_underway_shipment(origin_trader_id)
 	for _, shipment_record in pairs(courier_data.shipments) do
-		if shipment_record.origin_id == origin_trader_id and UNDERWAY_SHIPMENT_STATUSES[shipment_record.status] == true then
+		if shipment_record.origin_id == origin_trader_id and COURIER_CONFIG.UNDERWAY_SHIPMENT_STATUSES[shipment_record.status] == true then
 			return shipment_record
 		end
 	end
@@ -1662,7 +1668,7 @@ local function get_hours_left(target_clock, now_game_time)
 	if seconds_left <= 0 then
 		return 0
 	end
-	return math.ceil(seconds_left / SECONDS_PER_HOUR)
+	return math.ceil(seconds_left / COURIER_CONFIG.SECONDS_PER_HOUR)
 end
 
 ---Returns the clock table of the time transit_hours after now. The hours are whole, as a CTime duration takes them.
@@ -1680,7 +1686,7 @@ end
 ---@return boolean is_valid true when the server object exists, is a box and has the transit box section
 local function is_saved_transit_box_valid(box_id)
 	local saved_box = alife_object(box_id)
-	return saved_box ~= nil and IsInvbox(nil, saved_box:clsid()) and saved_box:section_name() == TRANSIT_BOX_SECTION
+	return saved_box ~= nil and IsInvbox(nil, saved_box:clsid()) and saved_box:section_name() == COURIER_CONFIG.TRANSIT_BOX_SECTION
 end
 
 ---Runs one tick of a send. Moves the items of the shipment box into the transit box. Once the shipment box is empty and the transit box holds every item, teleports the transit box to the destination trader and starts the transit. The objects are fetched fresh on each tick. Returns false to run again, true when the send is over.
@@ -1943,7 +1949,7 @@ local function update_fee_label(inventory_window, precomputed_quote, has_precomp
 	end
 	local fee_text = ""
 	if quote ~= nil then
-		local format_ok, fee_text_or_error = pcall(string.format, game.translate_string(FEE_ETA_TEXT_ID), tostring(quote.fee_ru), tostring(quote.transit_hours))
+		local format_ok, fee_text_or_error = pcall(string.format, game.translate_string(COURIER_TEXT_IDS.FEE_ETA_TEXT_ID), tostring(quote.fee_ru), tostring(quote.transit_hours))
 		if format_ok then
 			fee_text = fee_text_or_error
 		else
@@ -2031,7 +2037,7 @@ local function refresh_destination_dropdown(inventory_window)
 				log_line("~", "destination %s rejected for origin %s: %s", tostring(candidate_trader_id), tostring(origin_trader_id), tostring(rejection_reason or "passes the reason checks, but is_valid_destination rejected it"))
 			end
 		end
-		set_control_text(destination_dropdown, game.translate_string(DESTINATION_NONE_TEXT_ID), "shipment destination dropdown")
+		set_control_text(destination_dropdown, game.translate_string(COURIER_TEXT_IDS.DESTINATION_NONE_TEXT_ID), "shipment destination dropdown")
 		destination_dropdown:Enable(false)
 		return
 	end
@@ -2075,13 +2081,13 @@ end
 ---@param inventory_window table the UIInventory window
 ---@return table|nil destination_dropdown the new dropdown, nil when it could not be created
 local function create_destination_dropdown(pane_xml, inventory_window)
-	local init_ok, destination_dropdown = pcall(pane_xml.InitComboBox, pane_xml, SHIPMENT_DESTINATION_XML_PATH, inventory_window.npc_dialog)
+	local init_ok, destination_dropdown = pcall(pane_xml.InitComboBox, pane_xml, SHIPMENT_UI_CONSTANTS.SHIPMENT_DESTINATION_XML_PATH, inventory_window.npc_dialog)
 	if not init_ok or not destination_dropdown then
-		log_line("!", "shipment destination dropdown %s not created: %s", SHIPMENT_DESTINATION_XML_PATH, tostring(destination_dropdown))
+		log_line("!", "shipment destination dropdown %s not created: %s", SHIPMENT_UI_CONSTANTS.SHIPMENT_DESTINATION_XML_PATH, tostring(destination_dropdown))
 		return nil
 	end
-	inventory_window:Register(destination_dropdown, SHIPMENT_DESTINATION_NAME)
-	inventory_window:AddCallback(SHIPMENT_DESTINATION_NAME, ui_events.LIST_ITEM_SELECT, on_destination_selected, inventory_window)
+	inventory_window:Register(destination_dropdown, SHIPMENT_UI_CONSTANTS.SHIPMENT_DESTINATION_NAME)
+	inventory_window:AddCallback(SHIPMENT_UI_CONSTANTS.SHIPMENT_DESTINATION_NAME, ui_events.LIST_ITEM_SELECT, on_destination_selected, inventory_window)
 	destination_dropdown:Show(false)
 	return destination_dropdown
 end
@@ -2090,7 +2096,7 @@ end
 ---@param send_button table the Send button, a CUI3tButton
 ---@return nil
 local function set_send_button_text(send_button)
-	send_button:TextControl():SetText(game.translate_string(SEND_BUTTON_TEXT_ID))
+	send_button:TextControl():SetText(game.translate_string(COURIER_TEXT_IDS.SEND_BUTTON_TEXT_ID))
 end
 
 ---Creates the Send button of the shipment pane from the private layout parser, registers its click callback on the loot window and sets its label. The button starts hidden and disabled. Logs and returns nil when it can't be created.
@@ -2098,13 +2104,13 @@ end
 ---@param inventory_window table the UIInventory window
 ---@return table|nil send_button the new Send button, nil when it could not be created
 local function create_send_button(pane_xml, inventory_window)
-	local init_ok, send_button = pcall(pane_xml.Init3tButton, pane_xml, SHIPMENT_SEND_XML_PATH, inventory_window.npc_dialog)
+	local init_ok, send_button = pcall(pane_xml.Init3tButton, pane_xml, SHIPMENT_UI_CONSTANTS.SHIPMENT_SEND_XML_PATH, inventory_window.npc_dialog)
 	if not init_ok or not send_button then
-		log_line("!", "shipment Send button %s not created: %s", SHIPMENT_SEND_XML_PATH, tostring(send_button))
+		log_line("!", "shipment Send button %s not created: %s", SHIPMENT_UI_CONSTANTS.SHIPMENT_SEND_XML_PATH, tostring(send_button))
 		return nil
 	end
-	inventory_window:Register(send_button, SHIPMENT_SEND_NAME)
-	inventory_window:AddCallback(SHIPMENT_SEND_NAME, ui_events.BUTTON_CLICKED, on_send_button_clicked, inventory_window)
+	inventory_window:Register(send_button, SHIPMENT_UI_CONSTANTS.SHIPMENT_SEND_NAME)
+	inventory_window:AddCallback(SHIPMENT_UI_CONSTANTS.SHIPMENT_SEND_NAME, ui_events.BUTTON_CLICKED, on_send_button_clicked, inventory_window)
 	local text_ok, text_error = pcall(set_send_button_text, send_button)
 	if not text_ok then
 		log_line("!", "shipment Send button text failed: %s", tostring(text_error))
@@ -2119,29 +2125,29 @@ end
 ---@return EllionTraderBankingShipmentPane|nil shipment_pane the new pane, nil when the layout can't be read
 local function create_shipment_pane(inventory_window)
 	local pane_xml = CScriptXmlInit()
-	local parse_ok, parse_error = pcall(pane_xml.ParseFile, pane_xml, SHIPMENTS_UI_XML_FILE)
+	local parse_ok, parse_error = pcall(pane_xml.ParseFile, pane_xml, SHIPMENT_UI_CONSTANTS.SHIPMENTS_UI_XML_FILE)
 	if not parse_ok then
-		log_line("!", "shipment pane layout %s not parsed: %s", SHIPMENTS_UI_XML_FILE, tostring(parse_error))
+		log_line("!", "shipment pane layout %s not parsed: %s", SHIPMENT_UI_CONSTANTS.SHIPMENTS_UI_XML_FILE, tostring(parse_error))
 		return nil
 	end
 	local owner_proxy = { xml = pane_xml }
-	local shipment_container = utils_ui.UICellContainer(SHIPMENT_BAG_ID, owner_proxy, nil, SHIPMENT_CONTAINER_XML_PATH, inventory_window.npc_dialog)
+	local shipment_container = utils_ui.UICellContainer(SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID, owner_proxy, nil, SHIPMENT_UI_CONSTANTS.SHIPMENT_CONTAINER_XML_PATH, inventory_window.npc_dialog)
 	shipment_container.owner = inventory_window
 	shipment_container.stack_all = inventory_window.CC["npc_bag"].stack_all
-	local shipment_label = pane_xml:InitTextWnd(SHIPMENT_LABEL_XML_PATH, inventory_window.npc_dialog)
-	local separator = pane_xml:InitStatic(SHIPMENT_SEPARATOR_XML_PATH, inventory_window.npc_dialog)
-	inventory_window.CC[SHIPMENT_BAG_ID] = shipment_container
-	table.insert(inventory_window.update_bags, SHIPMENT_BAG_ID)
-	for _, property_name in ipairs(SHIPMENT_PROPERTY_NAMES) do
+	local shipment_label = pane_xml:InitTextWnd(SHIPMENT_UI_CONSTANTS.SHIPMENT_LABEL_XML_PATH, inventory_window.npc_dialog)
+	local separator = pane_xml:InitStatic(SHIPMENT_UI_CONSTANTS.SHIPMENT_SEPARATOR_XML_PATH, inventory_window.npc_dialog)
+	inventory_window.CC[SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID] = shipment_container
+	table.insert(inventory_window.update_bags, SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID)
+	for _, property_name in ipairs(SHIPMENT_UI_CONSTANTS.SHIPMENT_PROPERTY_NAMES) do
 		local property_record = inventory_window.properties[property_name]
 		if property_record and property_record.cont then
-			property_record.cont[SHIPMENT_BAG_ID] = true
+			property_record.cont[SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID] = true
 		end
 	end
 	-- Created after the cell container, so the dropdown list draws above the cells.
 	local destination_dropdown = create_destination_dropdown(pane_xml, inventory_window)
 	local send_button = create_send_button(pane_xml, inventory_window)
-	local fee_label = pane_xml:InitTextWnd(SHIPMENT_FEE_XML_PATH, inventory_window.npc_dialog)
+	local fee_label = pane_xml:InitTextWnd(SHIPMENT_UI_CONSTANTS.SHIPMENT_FEE_XML_PATH, inventory_window.npc_dialog)
 	shipment_container:Show(false)
 	shipment_label:Show(false)
 	fee_label:Show(false)
@@ -2254,18 +2260,18 @@ end
 ---@return table|nil shipments_button the new Shipments button, nil when it could not be created
 local function create_shipments_button(inventory_window)
 	local button_xml = CScriptXmlInit()
-	local parse_ok, parse_error = pcall(button_xml.ParseFile, button_xml, SHIPMENTS_UI_XML_FILE)
+	local parse_ok, parse_error = pcall(button_xml.ParseFile, button_xml, SHIPMENT_UI_CONSTANTS.SHIPMENTS_UI_XML_FILE)
 	if not parse_ok then
-		log_line("!", "Shipments button layout %s not parsed: %s", SHIPMENTS_UI_XML_FILE, tostring(parse_error))
+		log_line("!", "Shipments button layout %s not parsed: %s", SHIPMENT_UI_CONSTANTS.SHIPMENTS_UI_XML_FILE, tostring(parse_error))
 		return nil
 	end
-	local init_ok, shipments_button = pcall(button_xml.Init3tButton, button_xml, SHIPMENTS_BUTTON_XML_PATH, inventory_window.npc_dialog)
+	local init_ok, shipments_button = pcall(button_xml.Init3tButton, button_xml, SHIPMENT_UI_CONSTANTS.SHIPMENTS_BUTTON_XML_PATH, inventory_window.npc_dialog)
 	if not init_ok or not shipments_button then
-		log_line("!", "Shipments button %s not created: %s", SHIPMENTS_BUTTON_XML_PATH, tostring(shipments_button))
+		log_line("!", "Shipments button %s not created: %s", SHIPMENT_UI_CONSTANTS.SHIPMENTS_BUTTON_XML_PATH, tostring(shipments_button))
 		return nil
 	end
-	inventory_window:Register(shipments_button, SHIPMENTS_BUTTON_NAME)
-	inventory_window:AddCallback(SHIPMENTS_BUTTON_NAME, ui_events.BUTTON_CLICKED, on_shipments_button_clicked, inventory_window)
+	inventory_window:Register(shipments_button, SHIPMENT_UI_CONSTANTS.SHIPMENTS_BUTTON_NAME)
+	inventory_window:AddCallback(SHIPMENT_UI_CONSTANTS.SHIPMENTS_BUTTON_NAME, ui_events.BUTTON_CLICKED, on_shipments_button_clicked, inventory_window)
 	inventory_window.ellion_courier_shipments_button = shipments_button
 	return shipments_button
 end
@@ -2277,7 +2283,7 @@ end
 local function place_shipments_button(shipments_button, take_all_button)
 	local take_all_position = take_all_button:GetWndPos()
 	local take_all_height = take_all_button:GetHeight()
-	local button_left = take_all_position.x + take_all_button:GetWidth() + SHIPMENTS_BUTTON_GAP_PX
+	local button_left = take_all_position.x + take_all_button:GetWidth() + SHIPMENT_UI_CONSTANTS.SHIPMENTS_BUTTON_GAP_PX
 	shipments_button:SetWndRect(Frect():set(button_left, take_all_position.y, button_left + courier_settings.button_width, take_all_position.y + take_all_height))
 end
 
@@ -2385,7 +2391,7 @@ local function run_send_shipment(inventory_window)
 	end
 	local destination_trader_id = inventory_window.ellion_courier_shipment_pane.selected_destination_id
 	local box_position, box_level_vertex_id, box_game_vertex_id = get_shipment_box_placement(origin_trader_id)
-	local transit_server_object = alife_create(TRANSIT_BOX_SECTION, box_position, box_level_vertex_id, box_game_vertex_id)
+	local transit_server_object = alife_create(COURIER_CONFIG.TRANSIT_BOX_SECTION, box_position, box_level_vertex_id, box_game_vertex_id)
 	if not transit_server_object then
 		log_line("!", "send stopped, no transit box could be created for trader %s", tostring(origin_trader_id))
 		return
@@ -2696,7 +2702,7 @@ local function install_inventory_hook()
 				end
 				return
 			end
-			if item_id ~= nil and bag == SHIPMENT_BAG_ID then
+			if item_id ~= nil and bag == SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID then
 				local move_ok, move_error = pcall(run_shipment_item_move, self, item_id, bag, "actor_bag", false)
 				if not move_ok then
 					log_line("!", "shipment move out failed: %s", tostring(move_error))
@@ -2714,7 +2720,7 @@ end
 ---@param save_data table save data of the engine
 ---@return nil
 local function write_courier_state(save_data)
-	save_data[SAVE_KEY] = courier_data
+	save_data[COURIER_CONFIG.SAVE_KEY] = courier_data
 end
 
 ---Engine callback save_state wrapper. Runs under run_guarded.
@@ -2728,7 +2734,7 @@ end
 ---@param save_data table save data of the engine
 ---@return nil
 local function read_courier_state(save_data)
-	local saved_block = save_data[SAVE_KEY]
+	local saved_block = save_data[COURIER_CONFIG.SAVE_KEY]
 	if type(saved_block) == "table" and type(saved_block.factions) == "table" then
 		courier_data = saved_block
 		if type(courier_data.shipment_box_ids) ~= "table" then
@@ -2746,7 +2752,7 @@ local function read_courier_state(save_data)
 	else
 		courier_data = { factions = {}, last_check_time = nil, shipment_box_ids = {}, shipments = {} }
 	end
-	save_data[SAVE_KEY] = nil
+	save_data[COURIER_CONFIG.SAVE_KEY] = nil
 	next_poll_ms = 0
 end
 
@@ -2828,8 +2834,8 @@ local function protect_shipment_section_from_depletion()
 		log_line("~", "ellion_trader_banking_depletion is missing, shipment boxes are not protected from it")
 		return
 	end
-	ellion_trader_banking_depletion.protected_stash_sections[SHIPMENT_BOX_SECTION] = true
-	ellion_trader_banking_depletion.protected_stash_sections[TRANSIT_BOX_SECTION] = true
+	ellion_trader_banking_depletion.protected_stash_sections[COURIER_CONFIG.SHIPMENT_BOX_SECTION] = true
+	ellion_trader_banking_depletion.protected_stash_sections[COURIER_CONFIG.TRANSIT_BOX_SECTION] = true
 end
 
 ---Engine entry point. Registers the engine callbacks once, protects the shipment box section from depletion, wraps the inventory hooks once and wraps the bank reserved weight hook once. The settings are not reset here, so monkey-patches in on_game_start survive.
