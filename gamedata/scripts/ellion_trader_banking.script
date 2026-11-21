@@ -57,11 +57,11 @@ starter_bank_traders = {
 	isg = "jup_depo_isg_leader",
 }
 
---- Goodwill with the trader's faction needed for tiers 1 to 3. Each tier counts once when the actor reaches it.
---- Index 1 is tier 1, index 3 is tier 3. Monkey-patch example: change an entry in on_game_start, before the first bank dialogue.
-goodwill_tier_minimums = { 1000, 2000, 3000 }
+--- Goodwill with the trader's faction needed for tiers 1 to 4. Each tier counts once when the actor reaches it.
+--- Index 1 is tier 1, index 4 is tier 4. Monkey-patch example: change an entry in on_game_start, before the first bank dialogue.
+goodwill_tier_minimums = { 500, 1000, 2000, 3000 }
 
---- Rank names for tiers 4 and 5. Their minimum ranks are read from the game's rank settings (game_relations.ltx "rating"),
+--- Rank names for tiers 5 and 6. Their minimum ranks are read from the game's rank settings (game_relations.ltx "rating"),
 --- so rank mods that change the thresholds are respected. Monkey-patch example: change an entry in on_game_start, before the first bank dialogue.
 rank_tier_names = { "master", "legend" }
 
@@ -109,6 +109,9 @@ local OPEN_TIMEOUT_MS = 5000
 local STARTER_BANK_CAPACITY_KG = 150
 local BOUGHT_BANK_CAPACITY_KG = 50
 local UPGRADE_STEP_KG = 50
+local SPLIT_UPGRADE_STEP_KG = 25
+local SPLIT_UPGRADE_COUNT = 2
+local UPGRADE_SCHEMA_VERSION = 2
 local BANK_FEE_RU = 5000
 local UPGRADE_FEE_STEP_RU = 5000
 local SERVER_OBJECT_ID_LIMIT = 65534
@@ -132,6 +135,7 @@ local UPGRADE_OFFER_TEXT_ID = "st_ellion_trader_banking_upgrade_offer_npc"
 ---@field banks table<string, EllionTraderBankingBank> bank trader specific_character id -> saved bank state
 ---@field starting_community string|nil community of the actor, read at the first bank dialogue and then kept
 ---@field bank_box_ids table<string, integer>|nil trader id -> box id from earlier test builds, migrated and cleared by load_state
+---@field upgrade_schema_version integer|nil schema version of saved upgrade counts (2 = split first tier at 500/1000)
 
 ---A move into a bank that was accepted but may not be in the box yet. Holds ids and numbers only, never game objects.
 ---@class EllionTraderBankingPendingMove
@@ -147,7 +151,7 @@ local UPGRADE_OFFER_TEXT_ID = "st_ellion_trader_banking_upgrade_offer_npc"
 ---@field stored_item_ids table<integer, boolean> set of the stored item ids, keys are ids and values are true
 
 ---@type EllionTraderBankingData
-local bank_data = { banks = {} }
+local bank_data = { banks = {}, upgrade_schema_version = UPGRADE_SCHEMA_VERSION }
 local open_deadline_ms = 0
 
 -- Accepted moves into banks, item id -> EllionTraderBankingPendingMove.
@@ -282,9 +286,9 @@ function get_faction_goodwill(faction_community)
 	return goodwill_or_error or 0
 end
 
----Counts the goodwill and rank tiers the actor has reached for a bank trader. Each tier counts once, so the result is 0 to 5.
+---Counts the goodwill and rank tiers the actor has reached for a bank trader. Each tier counts once, so the result is 0 to 6.
 ---@param trader_id string specific_character id of the bank trader
----@return integer achieved_tier_count number of tiers reached, 0 to 5
+---@return integer achieved_tier_count number of tiers reached, 0 to 6
 function get_achieved_tier_count(trader_id)
 	local achieved_tier_count = 0
 	local trader_faction = bank_trader_factions[trader_id]
@@ -317,6 +321,44 @@ local function get_allowed_upgrades(trader_id)
 	return get_achieved_tier_count(trader_id)
 end
 
+---Returns the capacity step in kg for the given 1-based upgrade index.
+---@param upgrade_index integer 1-based index of the upgrade
+---@return integer step_kg capacity step in kg for that upgrade
+local function get_upgrade_step_kg_for_index(upgrade_index)
+	if upgrade_index <= SPLIT_UPGRADE_COUNT then
+		return SPLIT_UPGRADE_STEP_KG
+	end
+	return UPGRADE_STEP_KG
+end
+
+---Returns the total capacity in kg added by the given number of bought upgrades.
+---@param upgrades_bought integer number of upgrades bought for a bank
+---@return integer total_kg total added capacity in kg
+local function get_total_upgrade_capacity_kg(upgrades_bought)
+	local total_kg = 0
+	for upgrade_index = 1, upgrades_bought do
+		total_kg = total_kg + get_upgrade_step_kg_for_index(upgrade_index)
+	end
+	return total_kg
+end
+
+---Returns the capacity step in kg that the next upgrade of the bank of the trader will add.
+---@param trader_id string specific_character id of the bank trader
+---@return integer step_kg capacity step in kg of the next upgrade
+local function get_next_upgrade_step_kg(trader_id)
+	return get_upgrade_step_kg_for_index(get_bank_record(trader_id).upgrades_bought + 1)
+end
+
+---Returns the fee in RU for the given 1-based upgrade index.
+---@param upgrade_index integer 1-based index of the upgrade
+---@return integer upgrade_fee_ru money price of that upgrade in RU
+local function get_upgrade_fee_ru_for_index(upgrade_index)
+	if upgrade_index <= 1 then
+		return UPGRADE_FEE_STEP_RU
+	end
+	return UPGRADE_FEE_STEP_RU * (upgrade_index - 1)
+end
+
 ---Returns the capacity of the bank of the trader: the base capacity plus the upgrades bought.
 ---@param trader_id string specific_character id of the bank trader
 ---@return number capacity_kg maximum weight the bank accepts in kg
@@ -325,7 +367,7 @@ local function get_trader_capacity_kg(trader_id)
 	if is_starter_bank(trader_id) then
 		base_capacity_kg = STARTER_BANK_CAPACITY_KG
 	end
-	return base_capacity_kg + get_bank_record(trader_id).upgrades_bought * UPGRADE_STEP_KG
+	return base_capacity_kg + get_total_upgrade_capacity_kg(get_bank_record(trader_id).upgrades_bought)
 end
 
 ---Returns the weight cap of a bank in kg. Monkey-patch example, in on_game_start:
@@ -854,11 +896,11 @@ local function is_bank_upgradable(trader_id)
 	return is_bank_open(trader_id) and get_bank_record(trader_id).upgrades_bought < get_allowed_upgrades(trader_id)
 end
 
----Returns the price of the next upgrade of the bank of the trader. The first upgrade costs UPGRADE_FEE_STEP_RU, and each later one costs one step more.
+---Returns the price of the next upgrade of the bank of the trader. The first two upgrades (500 and 1000 goodwill) cost UPGRADE_FEE_STEP_RU, and each later one costs one step more.
 ---@param trader_id string specific_character id of the bank trader
 ---@return integer upgrade_fee_ru money price of the next upgrade in RU
 local function get_upgrade_fee_ru(trader_id)
-	return UPGRADE_FEE_STEP_RU * (get_bank_record(trader_id).upgrades_bought + 1)
+	return get_upgrade_fee_ru_for_index(get_bank_record(trader_id).upgrades_bought + 1)
 end
 
 ---Returns true when the actor has enough money for the buying fee.
@@ -1083,7 +1125,7 @@ local function build_upgrade_offer_text(first_speaker, second_speaker)
 		log_line("~", "upgrade offer text has no bank trader, showing the fallback line")
 		return game.translate_string(FALLBACK_TEXT_ID)
 	end
-	return string.format(game.translate_string(UPGRADE_OFFER_TEXT_ID), tostring(get_upgrade_fee_ru(trader_id)), tostring(UPGRADE_STEP_KG))
+	return string.format(game.translate_string(UPGRADE_OFFER_TEXT_ID), tostring(get_upgrade_fee_ru(trader_id)), tostring(get_next_upgrade_step_kg(trader_id)))
 end
 
 ---Runs a script text builder under pcall. A failure logs an error and returns the translated fallback line.
@@ -1194,6 +1236,25 @@ local function migrate_legacy_bank_box_ids()
 	log_line(nil, "migrated the bank boxes of an earlier test build to banks")
 end
 
+---Migrates pre-split saved upgrade counts to schema version 2 by incrementing banks that already bought at least one upgrade. Runs under pcall through load_state.
+---@return nil
+local function migrate_split_first_tier_upgrades()
+	if (bank_data.upgrade_schema_version or 1) >= UPGRADE_SCHEMA_VERSION then
+		return
+	end
+	local migrated_count = 0
+	for _, bank_record in pairs(bank_data.banks) do
+		if type(bank_record) == "table" and type(bank_record.upgrades_bought) == "number" and bank_record.upgrades_bought >= 1 then
+			bank_record.upgrades_bought = bank_record.upgrades_bought + 1
+			migrated_count = migrated_count + 1
+		end
+	end
+	bank_data.upgrade_schema_version = UPGRADE_SCHEMA_VERSION
+	if migrated_count > 0 then
+		log_line(nil, "migrated upgrade counts for %s bank(s) to the split 500/1000 goodwill tier", tostring(migrated_count))
+	end
+end
+
 ---Engine callback load_state. Reads the bank data of the save, or starts from the default when the save has none. Migrates the boxes of earlier test builds.
 ---@param m_data table save data of the engine
 ---@return nil
@@ -1203,7 +1264,7 @@ local function load_state(m_data)
 	if type(saved_data) == "table" then
 		bank_data = saved_data
 	else
-		bank_data = { banks = {} }
+		bank_data = { banks = {}, upgrade_schema_version = UPGRADE_SCHEMA_VERSION }
 	end
 	if type(bank_data.banks) ~= "table" then
 		bank_data.banks = {}
@@ -1211,6 +1272,10 @@ local function load_state(m_data)
 	local migrate_ok, migrate_error = pcall(migrate_legacy_bank_box_ids)
 	if not migrate_ok then
 		log_line("!", "bank data migration failed: %s", tostring(migrate_error))
+	end
+	local split_migrate_ok, split_migrate_error = pcall(migrate_split_first_tier_upgrades)
+	if not split_migrate_ok then
+		log_line("!", "split upgrade migration failed: %s", tostring(split_migrate_error))
 	end
 	m_data[SAVE_KEY] = nil
 end

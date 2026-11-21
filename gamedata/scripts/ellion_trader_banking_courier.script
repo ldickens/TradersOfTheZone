@@ -861,7 +861,7 @@ local function sum_box_weight(box_object)
 	return total_weight_kg
 end
 
----Returns the weight cap of the shipment of an origin bank trader in kg. It is shipment_base_kg at goodwill tier 1 or below, plus shipment_step_kg for each tier after the first. The tiers are the goodwill minimums of the bank, counted with the faction of the trader.
+---Returns the weight cap of the shipment of an origin bank trader in kg. It is shipment_base_kg at the first counted goodwill tier or below, plus shipment_step_kg for each tier after the first. Goodwill tiers below courier_settings.unlock_goodwill (such as the 500-goodwill stash tier) do not increase shipment weight caps.
 ---@param trader_id string specific_character id of the origin bank trader
 ---@return number capacity_kg weight cap of the shipment in kg
 local function get_shipment_capacity_kg(trader_id)
@@ -870,7 +870,7 @@ local function get_shipment_capacity_kg(trader_id)
 	if trader_faction then
 		local faction_goodwill = ellion_trader_banking.get_faction_goodwill(trader_faction)
 		for _, goodwill_minimum in ipairs(ellion_trader_banking.goodwill_tier_minimums) do
-			if faction_goodwill >= goodwill_minimum then
+			if goodwill_minimum >= courier_settings.unlock_goodwill and faction_goodwill >= goodwill_minimum then
 				tier_count = tier_count + 1
 			end
 		end

@@ -624,17 +624,19 @@ A personal stash, reached by talking to certain traders. Each stash trader holds
   - Zaton: Loner trader
   - Jupiter: Ashot, Professor Hermann, ISG leader
 - Starter stash: the main trader of your starting faction has a stash open from the start, with a capacity of 150 kg. Renegades, Sin and Monolith have no starter stash.
-- Tiers: five tiers count toward upgrades, each once when reached:
-  1. Goodwill with the trader's faction of 1000 or more
-  2. Goodwill with the trader's faction of 2000 or more
-  3. Goodwill with the trader's faction of 3000 or more
-  4. Master rank or higher
-  5. Legend rank or higher
-- The number of tiers you have reached (0 to 5) decides how many upgrades each stash can take. Tiers do not decide whether a stash can be bought.
+- Tiers: six tiers count toward upgrades, each once when reached:
+  1. Goodwill with the trader's faction of 500 or more
+  2. Goodwill with the trader's faction of 1000 or more
+  3. Goodwill with the trader's faction of 2000 or more
+  4. Goodwill with the trader's faction of 3000 or more
+  5. Master rank or higher
+  6. Legend rank or higher
+- The number of tiers you have reached (0 to 6) decides how many upgrades each stash can take. Tiers do not decide whether a stash can be bought.
 - Other stashes: talk to any stash trader to buy its stash for 5,000 RU, with no tier needed. A bought stash starts at 50 kg. When you ask to buy, the trader first states the price and the 50 kg stash box you get, and you accept or decline. The fee is charged only when you accept and have the money.
-- Upgrades: talk to a stash trader with an open stash to add 50 kg. When you ask to upgrade, the trader first states the fee for the next 50 kg, and you accept or decline. The fee is charged only when you accept and have the money. The first upgrade costs 5,000 RU and each one after costs 5,000 RU more (5,000, 10,000, 15,000, 20,000, 25,000). A stash can take one upgrade per tier reached, for starter and bought stashes alike.
-- Maximum capacity: 400 kg for the starter stash (5 upgrades), 300 kg for a bought stash (5 upgrades).
+- Upgrades: talk to a stash trader with an open stash to buy the next capacity upgrade. When you ask to upgrade, the trader first states the fee and the capacity step you will gain, and you accept or decline. The fee is charged only when you accept and have the money. The first two upgrades (at 500 and 1000 goodwill) add +25 kg each for 5,000 RU (matching the original +50 kg total at 1000 goodwill), and the remaining four upgrades add +50 kg each for 10,000, 15,000, 20,000, and 25,000 RU. A stash can take one upgrade per tier reached, for starter and bought stashes alike.
+- Maximum capacity: 400 kg for the starter stash (6 upgrades), 300 kg for a bought stash (6 upgrades).
 - Upgrades you have bought stay if your goodwill or rank drops. Only new purchases are blocked.
+- Saves from before the split into 500 and 1000 goodwill tiers migrate automatically on load, so stash capacities you have already bought stay the same.
 - A stash trader whose faction is not in `bank_trader_factions` has no goodwill tiers, so only the rank tiers count toward that stash's upgrades.
 - Access is through dialogue only. Talk to a stash trader and pick "Let me see my stash." The stash opens as a loot screen.
 - A stash's box is created when the stash is bought or the starter stash is assigned, and at load for any owned stash that has none. A trader that can't be found at load is handled when its stash is first opened, which creates the box then.
@@ -756,18 +758,18 @@ end
 
 #### goodwill_tier_minimums
 
-The goodwill with the trader's faction needed for tiers 1 to 3. The default is `{ 1000, 2000, 3000 }`.
+The goodwill with the trader's faction needed for tiers 1 to 4. The default is `{ 500, 1000, 2000, 3000 }`.
 
 ```lua
 -- gamedata\scripts\my_goodwill_setup.script
 function on_game_start()
-	ellion_trader_banking.goodwill_tier_minimums[1] = 800
+	ellion_trader_banking.goodwill_tier_minimums[1] = 400
 end
 ```
 
 #### rank_tier_names
 
-The rank names for tiers 4 and 5. The default is `{ "master", "legend" }`. Their minimum ranks are read from the game's rank settings (`game_relations.ltx`, `rating`), so rank mods are respected.
+The rank names for tiers 5 and 6. The default is `{ "master", "legend" }`. Their minimum ranks are read from the game's rank settings (`game_relations.ltx`, `rating`), so rank mods are respected.
 
 ```lua
 -- gamedata\scripts\my_rank_setup.script
