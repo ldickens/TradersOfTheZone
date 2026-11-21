@@ -83,7 +83,7 @@ Traders on a level that is not listed use the **Unknown region** option (Central
 
 ### Notes
 
-- **Restock window:** a window of 12 hours or more is recommended. GAMMA's forced-update path clamps the window to at least 12 hours, so shorter windows may not behave as written.
+- **Restock window:** only the game's own eco restock slider in Options has a 12-hour minimum. Restocks is not limited by it, because it sets the trader's `resupply_time` directly.
 - **Timing:** a restock happens the next time the trader is updated after its target time. A trader that is offline or on another level restocks when the game next updates it.
 - **Option changes:** changing any Restocks option re-rolls every trader's upcoming target from its last restock, so random gaps are drawn again.
 - **Disabling:** with Restocks off, it stops writing schedules. Each trader keeps its last written target until the game restocks it, and vanilla timing resumes after that restock.
