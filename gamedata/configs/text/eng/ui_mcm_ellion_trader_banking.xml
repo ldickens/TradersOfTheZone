@@ -130,4 +130,11 @@
 		<text>Extra transit time in in-game hours for each level of distance between the origin and destination traders. Default 4.</text>
 	</string>
 
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_shipment_modifier_key">
+		<text>Quick-add to shipment key</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_shipment_modifier_key_desc">
+		<text>Hold this key and left-click an item while the shipment pane is open to move it into the shipment. Clear the bind to disable.</text>
+	</string>
+
 </string_table>

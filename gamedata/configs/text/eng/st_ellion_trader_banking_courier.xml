@@ -34,6 +34,9 @@
 	<string id="st_ellion_courier_shipment_blocked_item">
 		<text>This item can't be shipped.</text>
 	</string>
+	<string id="st_ellion_courier_add_to_shipment">
+		<text>Add to shipment</text>
+	</string>
 	<string id="st_ellion_courier_send_button">
 		<text>Send</text>
 	</string>

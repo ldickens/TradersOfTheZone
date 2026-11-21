@@ -29,6 +29,7 @@ op = {
 			{ id = "fee_per_level_ru", type = "track", val = 2, min = 0, max = 10000, step = 100, def = 1500 },
 			{ id = "transit_base_hours", type = "track", val = 2, min = 0, max = 48, step = 1, def = 6 },
 			{ id = "transit_per_level_hours", type = "track", val = 2, min = 0, max = 24, step = 1, def = 4 },
+			{ id = "shipment_modifier_key", type = "key_bind", val = 2, def = 56 },
 		}},
 	}
 }

@@ -88,12 +88,13 @@ local COURIER_CONFIG = {
 	UNDERWAY_SHIPMENT_STATUSES = { loading = true, in_transit = true, returning = true },
 	MCM_PATH_PREFIX = "traders_of_the_zone/ellion_trader_banking/",
 	COURIER_MCM_PAGE_ID = "courier",
-	COURIER_MCM_SETTING_IDS = { "fee_base_ru", "fee_per_kg_ru", "fee_per_level_ru", "transit_base_hours", "transit_per_level_hours" },
+	COURIER_MCM_SETTING_IDS = { "fee_base_ru", "fee_per_kg_ru", "fee_per_level_ru", "transit_base_hours", "transit_per_level_hours", "shipment_modifier_key" },
 }
 local COURIER_TEXT_IDS = {
 	FALLBACK_SENDER_NAME_ID = "st_ellion_courier_fallback_sender",
 	OFFER_NEWS_TEXT_ID = "st_ellion_courier_offer_news",
 	REMINDER_NEWS_TEXT_ID = "st_ellion_courier_reminder_news",
+	ADD_TO_SHIPMENT_TEXT_ID = "st_ellion_courier_add_to_shipment",
 	SHIPMENT_WEIGHT_TEXT_ID = "st_ellion_courier_shipment_weight",
 	SHIPMENT_FULL_TEXT_ID = "st_ellion_courier_shipment_full",
 	SHIPMENT_BANK_FULL_TEXT_ID = "st_ellion_courier_shipment_bank_full",
@@ -113,6 +114,8 @@ local SHIPMENT_UI_CONSTANTS = {
 	SHIPMENT_CONTAINER_XML_PATH = "shipment_cont",
 	SHIPMENT_LABEL_XML_PATH = "shipment_weight",
 	SHIPMENT_PROPERTY_NAMES = { "move", "move_all" },
+	ADD_TO_SHIPMENT_PROPERTY_NAME = "ellion_courier_add_to_shipment",
+	SHIPMENT_SOURCE_BAGS = { actor_bag = true, actor_equ = true, npc_bag = true },
 	SHIPMENT_LABEL_HEIGHT_PX = 18,
 	SHIPMENT_GAP_PX = 4,
 	SHIPMENT_HEIGHT_RATIO = 0.4,
@@ -1411,6 +1414,52 @@ local function check_shipment_move(inventory_window, shipment_move)
 	return true
 end
 
+---Returns true while the quick-add to shipment key from MCM is held. An unbound key never counts as held.
+---@return boolean is_held true when the bound key is down
+local function is_shipment_modifier_held()
+	local bound_key = courier_settings.shipment_modifier_key
+	if type(bound_key) ~= "number" or bound_key <= 0 or type(key_state) ~= "function" then
+		return false
+	end
+	return key_state(bound_key) ~= 0
+end
+
+---Moves an item from the actor or the bank into the shipment of the active shipment pane, with the same checks as a drag into the shipment. A refused move shows its message through check_shipment_move.
+---@param inventory_window table the UIInventory window
+---@param item_or_id game_object|integer the item to move, or its id
+---@param from_bag string bag the item leaves
+---@return boolean is_moved true when the move ran
+local function try_add_item_to_shipment(inventory_window, item_or_id, from_bag)
+	local origin_trader_id = get_active_shipment_trader_id(inventory_window)
+	if not origin_trader_id or not SHIPMENT_UI_CONSTANTS.SHIPMENT_SOURCE_BAGS[from_bag] then
+		return false
+	end
+	if get_shipment_box_object(origin_trader_id) == nil then
+		log_line("~", "add to shipment ignored, the shipment box of trader %s is not loaded", tostring(origin_trader_id))
+		return false
+	end
+	local item_object = get_item_object_of(item_or_id)
+	if not item_object then
+		return false
+	end
+	local move_plan = build_shipment_move(inventory_window, item_object, from_bag, SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID)
+	if not move_plan then
+		return false
+	end
+	if not check_shipment_move(inventory_window, move_plan) then
+		return false
+	end
+	local move_item_ids = {}
+	for move_item_id in pairs(move_plan.item_ids) do
+		table.insert(move_item_ids, move_item_id)
+	end
+	for item_index, move_item_id in ipairs(move_item_ids) do
+		local should_defer_refresh = item_index < #move_item_ids
+		run_shipment_item_move(inventory_window, move_item_id, from_bag, SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID, should_defer_refresh)
+	end
+	return true
+end
+
 ---Returns the level distance of two bank traders: the difference of their rows. Returns nil when the row of either trader is unknown, so no fee is worked out from a guessed distance.
 ---@param origin_trader_id string specific_character id of the origin bank trader
 ---@param destination_trader_id string specific_character id of the destination bank trader
@@ -2222,6 +2271,14 @@ local function create_shipment_pane(inventory_window)
 			property_record.cont[SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID] = true
 		end
 	end
+	inventory_window.properties[SHIPMENT_UI_CONSTANTS.ADD_TO_SHIPMENT_PROPERTY_NAME] = {
+		index = 7.5,
+		name = COURIER_TEXT_IDS.ADD_TO_SHIPMENT_TEXT_ID,
+		mode = { loot = true },
+		cont = { actor_equ = true, actor_bag = true, npc_bag = true },
+		precondition1 = { "EllionCourier_Cond_AddToShipment" },
+		action = { "EllionCourier_Action_AddToShipment" },
+	}
 	-- Created after the cell container, so the dropdown list draws above the cells.
 	local destination_dropdown = create_destination_dropdown(pane_xml, inventory_window)
 	local send_button = create_send_button(pane_xml, inventory_window)
@@ -2792,6 +2849,85 @@ local function install_inventory_hook()
 		end
 	else
 		log_line("~", "UIInventory:Action_Move is missing, shipment moves are not installed")
+	end
+
+	---Context menu precondition of Add to shipment: shown for items of the actor or the bank while the shipment pane is active.
+	---@param self table the UIInventory window
+	---@param item_object game_object|nil the item of the context menu
+	---@param from_bag string bag of the item
+	---@return boolean is_shown true when the menu entry is shown
+	function ui_inventory.UIInventory:EllionCourier_Cond_AddToShipment(item_object, from_bag)
+		return get_active_shipment_trader_id(self) ~= nil and SHIPMENT_UI_CONSTANTS.SHIPMENT_SOURCE_BAGS[from_bag] == true and item_object ~= nil
+	end
+
+	---Context menu action of Add to shipment: moves the item into the shipment.
+	---@param self table the UIInventory window
+	---@param item_id integer id of the item of the context menu
+	---@param from_bag string bag of the item
+	---@return nil
+	function ui_inventory.UIInventory:EllionCourier_Action_AddToShipment(item_id, from_bag)
+		run_guarded("Add to shipment action", try_add_item_to_shipment, self, item_id, from_bag)
+	end
+
+	---Moves the clicked item into the shipment when the quick-add key is held, the bag is a shipment source and the shipment pane is active.
+	---@param inventory_window table the UIInventory window
+	---@param bag string bag of the clicked cell
+	---@param cell_index integer index of the clicked cell
+	---@return boolean is_intercepted true when the click belongs to the quick-add, so the vanilla click must not run
+	local function try_modifier_click_to_shipment(inventory_window, bag, cell_index)
+		if not is_shipment_modifier_held() or not SHIPMENT_UI_CONSTANTS.SHIPMENT_SOURCE_BAGS[bag] or get_active_shipment_trader_id(inventory_window) == nil then
+			return false
+		end
+		local container = inventory_window.CC and inventory_window.CC[bag]
+		if not container then
+			return false
+		end
+		local item_object = container:GetObj(cell_index)
+		if not item_object then
+			return false
+		end
+		try_add_item_to_shipment(inventory_window, item_object, bag)
+		return true
+	end
+
+	local original_on_cc_mouse1 = ui_inventory.UIInventory.On_CC_Mouse1
+	if original_on_cc_mouse1 then
+		---Wraps On_CC_Mouse1: a click with the quick-add key held moves the item into the shipment and skips the original. Every other click calls the original once with the same args.
+		---@param self table the UIInventory window
+		---@param bag string bag of the clicked cell
+		---@param idx integer index of the clicked cell
+		---@return any ... the return values of the original On_CC_Mouse1, nil for a quick-add click
+		function ui_inventory.UIInventory:On_CC_Mouse1(bag, idx)
+			local click_ok, is_intercepted = pcall(try_modifier_click_to_shipment, self, bag, idx)
+			if not click_ok then
+				log_line("!", "quick-add to shipment click failed: %s", tostring(is_intercepted))
+			elseif is_intercepted then
+				return nil
+			end
+			return original_on_cc_mouse1(self, bag, idx)
+		end
+	else
+		log_line("~", "UIInventory:On_CC_Mouse1 is missing, quick-add to shipment clicks are not installed")
+	end
+
+	local original_on_cc_mouse1_db = ui_inventory.UIInventory.On_CC_Mouse1_DB
+	if original_on_cc_mouse1_db then
+		---Wraps On_CC_Mouse1_DB: a double click with the quick-add key held moves the item into the shipment and skips the original, so fast quick-add clicks never move items to the bank. Every other double click calls the original once with the same args.
+		---@param self table the UIInventory window
+		---@param bag string bag of the clicked cell
+		---@param idx integer index of the clicked cell
+		---@return any ... the return values of the original On_CC_Mouse1_DB, true for a quick-add click
+		function ui_inventory.UIInventory:On_CC_Mouse1_DB(bag, idx)
+			local click_ok, is_intercepted = pcall(try_modifier_click_to_shipment, self, bag, idx)
+			if not click_ok then
+				log_line("!", "quick-add to shipment double click failed: %s", tostring(is_intercepted))
+			elseif is_intercepted then
+				return true
+			end
+			return original_on_cc_mouse1_db(self, bag, idx)
+		end
+	else
+		log_line("~", "UIInventory:On_CC_Mouse1_DB is missing, quick-add to shipment double clicks are not installed")
 	end
 end
 
