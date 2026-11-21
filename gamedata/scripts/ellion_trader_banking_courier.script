@@ -100,6 +100,7 @@ local COURIER_TEXT_IDS = {
 	SHIPMENT_BLOCKED_TEXT_ID = "st_ellion_courier_shipment_blocked_item",
 	SEND_BUTTON_TEXT_ID = "st_ellion_courier_send_button",
 	DESTINATION_NONE_TEXT_ID = "st_ellion_courier_destination_none",
+	DESTINATION_SELECT_TEXT_ID = "st_ellion_courier_destination_select",
 	DESTINATION_ENTRY_TEXT_ID = "st_ellion_courier_destination_entry",
 	FEE_ETA_TEXT_ID = "st_ellion_courier_fee_eta",
 }
@@ -2055,7 +2056,7 @@ local function update_send_state(inventory_window, precomputed_trader_id, precom
 		actor_money = db.actor:money()
 	end
 	local is_underway = origin_trader_id ~= nil and has_shipment_underway(origin_trader_id)
-	local can_send = quote ~= nil and quote.weight_kg > 0 and actor_money >= quote.fee_ru and not is_underway
+	local can_send = shipment_pane.selected_destination_id ~= nil and quote ~= nil and quote.weight_kg > 0 and actor_money >= quote.fee_ru and not is_underway
 	local enable_ok, enable_error = pcall(shipment_pane.send_button.Enable, shipment_pane.send_button, can_send)
 	if not enable_ok then
 		log_line("!", "shipment send button enable failed: %s", tostring(enable_error))
@@ -2087,7 +2088,7 @@ local function update_shipment_info(inventory_window, precomputed_trader_id, pre
 	run_guarded("shipment send state update", update_send_state, inventory_window, origin_trader_id, quote, true)
 end
 
----Rebuilds the destination dropdown of the shipment pane from the valid destinations of the active origin bank. The previously selected destination is kept when it is still valid, else the first one is selected. With no destination the dropdown shows the no-bank text and is disabled. Runs under run_guarded through toggle_shipment_pane.
+---Rebuilds the destination dropdown of the shipment pane from the valid destinations of the active origin bank. The previously selected destination is kept when it is still valid, else no destination is selected by default. With no destination the dropdown shows the no-bank text and is disabled. Runs under run_guarded through toggle_shipment_pane.
 ---@param inventory_window table the UIInventory window
 ---@return nil
 local function refresh_destination_dropdown(inventory_window)
@@ -2114,18 +2115,23 @@ local function refresh_destination_dropdown(inventory_window)
 		return
 	end
 	local entry_texts = {}
-	local selected_index = 1
+	local selected_index = nil
 	for entry_index, destination_trader_id in ipairs(destination_trader_ids) do
 		entry_texts[entry_index] = build_destination_entry_text(origin_trader_id, destination_trader_id)
 		destination_dropdown:AddItem(entry_texts[entry_index], entry_index)
-		if destination_trader_id == previously_selected_id then
+		if previously_selected_id ~= nil and destination_trader_id == previously_selected_id then
 			selected_index = entry_index
 		end
 	end
-	destination_dropdown:SetCurrentID(selected_index)
-	set_control_text(destination_dropdown, entry_texts[selected_index], "shipment destination dropdown")
+	if selected_index ~= nil then
+		destination_dropdown:SetCurrentID(selected_index)
+		set_control_text(destination_dropdown, entry_texts[selected_index], "shipment destination dropdown")
+		shipment_pane.selected_destination_id = destination_trader_ids[selected_index]
+	else
+		shipment_pane.selected_destination_id = nil
+		set_control_text(destination_dropdown, game.translate_string(COURIER_TEXT_IDS.DESTINATION_SELECT_TEXT_ID), "shipment destination dropdown")
+	end
 	destination_dropdown:Enable(true)
-	shipment_pane.selected_destination_id = destination_trader_ids[selected_index]
 end
 
 ---Stores the destination picked in the dropdown in the shipment pane, then updates the info row and the Send state. Runs under run_guarded through on_destination_selected.
@@ -2263,6 +2269,7 @@ local function close_shipment_pane(inventory_window)
 	local was_shipment_on = shipment_pane.shipment_on == true
 	shipment_pane.shipment_on = false
 	shipment_pane.trader_id = nil
+	shipment_pane.selected_destination_id = nil
 	shipment_pane.pending_refresh_until_ms = nil
 	shipment_pane.next_retry_ms = nil
 	shipment_pane.pending_move_refresh = false

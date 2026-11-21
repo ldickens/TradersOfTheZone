@@ -40,6 +40,9 @@
 	<string id="st_ellion_courier_destination_none">
 		<text>No stash to send to</text>
 	</string>
+	<string id="st_ellion_courier_destination_select">
+		<text>Select stash</text>
+	</string>
 	<string id="st_ellion_courier_destination_entry">
 		<text>%s, %s (%s h)</text>
 	</string>
