@@ -5,54 +5,6 @@
 		<text>Trader</text>
 	</string>
 
-	<string id="st_trader_quests_courier_fallback">
-		<text>Courier</text>
-	</string>
-
-	<string id="st_trader_quests_part_fallback">
-		<text>a part</text>
-	</string>
-
-	<string id="st_trader_quests_rescue_name">
-		<text>Rescue the courier</text>
-	</string>
-
-	<string id="st_trader_quests_rescue_descr">
-		<text>A courier carrying a part for the trader was kidnapped. Find him and free him.</text>
-	</string>
-
-	<string id="st_trader_quests_rescue_job">
-		<text>Find the captors holding the courier, free him and bring him back to the trader.</text>
-	</string>
-
-	<string id="st_trader_quests_rescue_complete">
-		<text>The courier is safe and the trader has the part back.</text>
-	</string>
-
-	<string id="st_trader_quests_rescue_start_msg">
-		<text>My courier got kidnapped. I need you to go and rescue them. They were carrying %s.</text>
-	</string>
-
-	<string id="st_trader_quests_rescue_dead_msg">
-		<text>They're dead. The part went down with them.</text>
-	</string>
-
-	<string id="st_trader_quests_rescue_lost_msg">
-		<text>I won't be able to get that part back. Sorry.</text>
-	</string>
-
-	<string id="st_trader_quests_rescue_rescued_msg">
-		<text>Thank you for getting them out. Here is the part they were carrying.</text>
-	</string>
-
-	<string id="st_trader_quests_rescue_stash_msg">
-		<text>Thank you for getting me out. I hid the part in a stash in %s and marked it on your PDA.</text>
-	</string>
-
-	<string id="st_trader_quests_rescue_stash_hint">
-		<text>Part from %s</text>
-	</string>
-
 	<string id="st_trader_quests_route_name">
 		<text>Clear the route</text>
 	</string>
@@ -83,10 +35,6 @@
 
 	<string id="st_trader_quests_route_reminder_msg">
 		<text>The road is still blocked, stalker. My shipment can't get through until you clear the way.</text>
-	</string>
-
-	<string id="st_trader_quests_rescue_reminder_msg">
-		<text>My courier is still being held and he has your %s with him. I need you to go and get him.</text>
 	</string>
 
 </string_table>
