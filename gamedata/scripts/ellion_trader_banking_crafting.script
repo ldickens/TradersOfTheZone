@@ -17,6 +17,12 @@
 ---@field page_id string id of the page in the ellion_trader_banking menu
 ---@field setting_ids string[] ids of the options read from the page
 
+---Location of the first indexed item of a section inside a qualifying bank box.
+---@class EllionTraderBankingCraftingIndexedItem
+---@field item_id integer id of the online item object
+---@field box_id integer id of the bank box that holds the item
+
+local BOX_ID_CACHE_TTL_MS = 250
 local MCM_PATH_PREFIX = "traders_of_the_zone/ellion_trader_banking/"
 ---@type EllionTraderBankingCraftingSettingPage[]
 local SETTING_PAGES = {
@@ -44,6 +50,8 @@ local settings = {}
 local installed_method_wrappers = {}
 local installed_stash_range_wrapper = nil
 local active_stash_box_ids = nil
+local cached_box_ids = nil
+local cached_box_ids_time_ms = nil
 local is_run_active = false
 local callbacks_installed = false
 
@@ -149,15 +157,15 @@ local function get_usable_box_id(trader_id, actor_position, craft_range)
 	if not ellion_trader_banking.is_bank_owned(trader_id) then
 		return nil
 	end
-	if ellion_trader_banking.is_bank_trader_alive(trader_id) ~= true then
-		return nil
-	end
 	local trader_server_id = ellion_trader_banking.get_bank_trader_server_object_id(trader_id)
 	local trader_object = trader_server_id and level.object_by_id(trader_server_id)
 	if not trader_object then
 		return nil
 	end
 	if trader_object:position():distance_to(actor_position) > craft_range then
+		return nil
+	end
+	if ellion_trader_banking.is_bank_trader_alive(trader_id) ~= true then
 		return nil
 	end
 	local box_id = ellion_trader_banking.get_bank_box_id(trader_id, false)
@@ -186,6 +194,30 @@ function get_qualifying_box_ids()
 		end
 	end
 	return box_ids
+end
+
+---Clears the short-lived qualifying box id cache.
+---@return nil
+local function invalidate_box_id_cache()
+	cached_box_ids = nil
+	cached_box_ids_time_ms = nil
+end
+
+---Returns the usable bank box ids, reusing a short-lived cache across rapid UI bursts.
+---@return integer[] box_ids ids of the usable bank boxes, empty when none
+local function get_cached_qualifying_box_ids()
+	local current_time_ms = time_global()
+	if cached_box_ids ~= nil
+		and cached_box_ids_time_ms ~= nil
+		and current_time_ms >= cached_box_ids_time_ms
+		and (current_time_ms - cached_box_ids_time_ms) < BOX_ID_CACHE_TTL_MS
+	then
+		return cached_box_ids
+	end
+	local fresh_box_ids = get_qualifying_box_ids()
+	cached_box_ids = fresh_box_ids
+	cached_box_ids_time_ms = current_time_ms
+	return fresh_box_ids
 end
 
 ---Packs all values with their count, so nil values are kept.
@@ -257,12 +289,85 @@ local function install_stash_range_hook()
 	debug_log_line("GetStashesInRange wrapped for trader stashes")
 end
 
+---Installs the GetStashesInRange hook once when Craft From Stashes is present.
+---@return nil
+local function ensure_stash_range_hook()
+	if installed_stash_range_wrapper or rawget(_G, "GetStashesInRange") == nil then
+		return
+	end
+	local install_ok, install_error = pcall(install_stash_range_hook)
+	if not install_ok then
+		log_line("!", "wrapping GetStashesInRange failed: %s", tostring(install_error))
+	end
+end
+
+---Indexes the first online item id of each section across the given bank boxes.
+---@param box_ids integer[] ids of the bank boxes to scan
+---@return table<string, EllionTraderBankingCraftingIndexedItem> indexed_items map of section name to first matching item id and box id
+local function build_box_item_index(box_ids)
+	local indexed_items = {}
+	for _, box_id in ipairs(box_ids) do
+		local box_object = level.object_by_id(box_id)
+		if box_object then
+			---Records the first item seen for each section.
+			---@param _ any argument of iterate_inventory_box
+			---@param box_item game_object an item in the bank box
+			---@return nil
+			local function index_box_item(_, box_item)
+				local item_section = box_item:section()
+				if indexed_items[item_section] == nil then
+					indexed_items[item_section] = {
+						item_id = box_item:id(),
+						box_id = box_id,
+					}
+				end
+			end
+			box_object:iterate_inventory_box(index_box_item, box_object)
+		end
+	end
+	return indexed_items
+end
+
+---Finds the first online item of a section across the given bank boxes, stopping as soon as one matches.
+---@param box_ids integer[] ids of the bank boxes to scan
+---@param item_section string section name to find
+---@return game_object|nil found_item first matching item object, nil when none is found
+---@return integer|nil found_box_id id of the bank box holding the item, nil when none is found
+local function find_first_box_item(box_ids, item_section)
+	local found_item = nil
+	local found_box_id = nil
+	for _, box_id in ipairs(box_ids) do
+		if found_item then
+			break
+		end
+		local box_object = level.object_by_id(box_id)
+		if box_object then
+			---Keeps the first box item of the wanted section and stops the box scan early.
+			---@param _ any argument of iterate_inventory_box
+			---@param box_item game_object an item in the bank box
+			---@return boolean|nil stop_iteration true when a matching item is found
+			local function find_item(_, box_item)
+				if box_item:section() == item_section then
+					found_item = box_item
+					found_box_id = box_id
+					return true
+				end
+				return nil
+			end
+			box_object:iterate_inventory_box(find_item, box_object)
+		end
+	end
+	return found_item, found_box_id
+end
+
 ---Builds a stand-in for the actor that also lists the items of the bank boxes. iterate_inventory goes through the actor, then the boxes; object falls back to the boxes; every other method is forwarded to the real actor.
 ---@param real_actor game_object the actor
 ---@param box_ids integer[] ids of the bank boxes to include
 ---@return table actor_proxy the stand-in for db.actor
 local function build_actor_proxy(real_actor, box_ids)
 	local forwarded_methods = {}
+	---@type table<string, EllionTraderBankingCraftingIndexedItem>|nil
+	local box_item_ids_by_section = nil
 
 	---Iterates the actor inventory, then the items of every bank box, with the same callback and argument. Stops when the callback returns true.
 	---@param _ table the actor proxy
@@ -302,25 +407,28 @@ local function build_actor_proxy(real_actor, box_ids)
 		if found_item or type(item_key) ~= "string" then
 			return found_item
 		end
-		---Keeps the first box item of the wanted section.
-		---@param _ any argument of iterate_inventory_box
-		---@param box_item game_object an item in the bank box
-		---@return nil
-		local function find_item(_, box_item)
-			if not found_item and box_item:section() == item_key then
-				found_item = box_item
-			end
+		if box_item_ids_by_section == nil then
+			box_item_ids_by_section = build_box_item_index(box_ids)
 		end
-		for _, box_id in ipairs(box_ids) do
-			if found_item then
-				break
-			end
-			local box_object = level.object_by_id(box_id)
-			if box_object then
-				box_object:iterate_inventory_box(find_item, box_object)
-			end
+		local cached_entry = box_item_ids_by_section[item_key]
+		if not cached_entry then
+			return nil
 		end
-		return found_item
+		local cached_item = level.object_by_id(cached_entry.item_id)
+		local cached_parent = cached_item and cached_item:parent()
+		if cached_item and cached_parent and cached_parent:id() == cached_entry.box_id then
+			return cached_item
+		end
+		local refreshed_item, refreshed_box_id = find_first_box_item(box_ids, item_key)
+		if refreshed_item and refreshed_box_id then
+			box_item_ids_by_section[item_key] = {
+				item_id = refreshed_item:id(),
+				box_id = refreshed_box_id,
+			}
+		else
+			box_item_ids_by_section[item_key] = nil
+		end
+		return refreshed_item
 	end
 
 	---Returns the proxy member for a key: the two box-aware methods, or a method forwarding to the real actor.
@@ -398,7 +506,7 @@ function run_with_trader_stash_items(original_function, ...)
 	if is_run_active then
 		return original_function(...)
 	end
-	local query_ok, box_ids_or_error = pcall(get_qualifying_box_ids)
+	local query_ok, box_ids_or_error = pcall(get_cached_qualifying_box_ids)
 	if not query_ok then
 		log_line("!", "finding the usable trader stashes failed, crafting uses the inventory only: %s", tostring(box_ids_or_error))
 		return original_function(...)
@@ -407,10 +515,7 @@ function run_with_trader_stash_items(original_function, ...)
 		return original_function(...)
 	end
 	debug_log_line("crafting window uses %s trader stashes", tostring(#box_ids_or_error))
-	local install_ok, install_error = pcall(install_stash_range_hook)
-	if not install_ok then
-		log_line("!", "wrapping GetStashesInRange failed: %s", tostring(install_error))
-	end
+	ensure_stash_range_hook()
 	if installed_stash_range_wrapper then
 		return run_with_stash_range_list(box_ids_or_error, original_function, ...)
 	end
@@ -425,14 +530,11 @@ local function run_with_trader_stash_range_only(original_function, ...)
 	if is_run_active then
 		return original_function(...)
 	end
-	local install_ok, install_error = pcall(install_stash_range_hook)
-	if not install_ok then
-		log_line("!", "wrapping GetStashesInRange failed: %s", tostring(install_error))
-	end
+	ensure_stash_range_hook()
 	if not installed_stash_range_wrapper then
 		return original_function(...)
 	end
-	local query_ok, box_ids_or_error = pcall(get_qualifying_box_ids)
+	local query_ok, box_ids_or_error = pcall(get_cached_qualifying_box_ids)
 	if not query_ok then
 		log_line("!", "finding the usable trader stashes failed, crafting uses the inventory only: %s", tostring(box_ids_or_error))
 		return original_function(...)
@@ -513,23 +615,28 @@ function install_hooks()
 			log_line("!", "wrapping %s.%s.%s failed: %s", hook_target.module_name, hook_target.class_name, hook_target.method_name, tostring(install_error))
 		end
 	end
-	local stash_install_ok, stash_install_error = pcall(install_stash_range_hook)
-	if not stash_install_ok then
-		log_line("!", "wrapping GetStashesInRange failed: %s", tostring(stash_install_error))
-	end
+	ensure_stash_range_hook()
 end
 
----Engine callback actor_on_first_update. Reloads the settings and wraps again the methods that other mods replaced in their on_game_start.
+---Engine callback actor_on_first_update. Reloads the settings, clears the box id cache, and wraps again the methods that other mods replaced in their on_game_start.
 ---@return nil
 local function on_actor_first_update()
 	reload_settings()
+	invalidate_box_id_cache()
 	install_hooks()
 end
 
----Engine callback on_option_change. Reloads the settings after an MCM change.
+---Engine callback on_option_change. Reloads the settings and clears the box id cache after an MCM change.
 ---@return nil
 local function on_option_change()
 	reload_settings()
+	invalidate_box_id_cache()
+end
+
+---Engine callback load_state. Clears the qualifying box id cache when loading a save.
+---@return nil
+local function on_load_state()
+	invalidate_box_id_cache()
 end
 
 ---Engine entry point. Registers the callbacks once, reloads the settings and wraps the crafting methods.
@@ -538,8 +645,10 @@ function on_game_start()
 	if not callbacks_installed then
 		RegisterScriptCallback("actor_on_first_update", on_actor_first_update)
 		RegisterScriptCallback("on_option_change", on_option_change)
+		RegisterScriptCallback("load_state", on_load_state)
 		callbacks_installed = true
 	end
 	reload_settings()
+	invalidate_box_id_cache()
 	install_hooks()
 end

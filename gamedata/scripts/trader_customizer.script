@@ -391,8 +391,9 @@ end
 ---@return StockSnapshot stock_snapshot Ids only, never userdata
 local function collect_stock(trader_object, trader_type)
 	local merged = build_merged(trader_object, trader_type)
-	local listed, pool = {}, {}
+	local active_groups, listed, pool = {}, {}, {}
 	for _, group_key in ipairs(GROUP_ORDER) do
+		active_groups[group_key] = group_active(group_key)
 		pool[group_key] = {}
 	end
 	local total = 0
@@ -413,7 +414,7 @@ local function collect_stock(trader_object, trader_type)
 				listed[section] = listed_entry
 			end
 			listed_entry.ids[#listed_entry.ids + 1] = id
-		elseif GROUP_SET[group_key] and group_active(group_key) then
+		elseif active_groups[group_key] then
 			local group_pool = pool[group_key]
 			local section_ids = group_pool[section]
 			if not section_ids then
@@ -468,11 +469,11 @@ function trim_snapshot(stock_snapshot, label)
 	for section, listed_entry in pairs(listed) do
 		local chance = merged[section]
 		local group_key = listed_entry.group
+		local listed_group_result = group_results[group_key]
 		for _, id in ipairs(listed_entry.ids) do
 			if math.random() * 100 < chance then
-				if GROUP_SET[group_key] and group_active(group_key) then
+				if listed_group_result then
 					kept_listed_counts[group_key] = kept_listed_counts[group_key] + 1
-					local listed_group_result = group_results[group_key]
 					listed_group_result.kept_sections[section] = (listed_group_result.kept_sections[section] or 0) + 1
 				end
 			else
@@ -602,20 +603,22 @@ function trim_snapshot(stock_snapshot, label)
 			group_result.copies_total = copies_total
 			group_result.copies_kept = copies_kept
 
-			local modifier_suffix = ""
-			if modifier_multiplier ~= 1 then
-				modifier_suffix = string.format(", modifier x%.2f", modifier_multiplier)
+			if current_settings.debug_mode then
+				local modifier_suffix = ""
+				if modifier_multiplier ~= 1 then
+					modifier_suffix = string.format(", modifier x%.2f", modifier_multiplier)
+				end
+				trace(
+					"%s: types %d/%d, copies %d/%d, eff %.0f%%%s",
+					group_key,
+					types_to_keep,
+					distinct_type_count,
+					copies_kept,
+					copies_total,
+					effective_fraction * 100,
+					modifier_suffix
+				)
 			end
-			trace(
-				"%s: types %d/%d, copies %d/%d, eff %.0f%%%s",
-				group_key,
-				types_to_keep,
-				distinct_type_count,
-				copies_kept,
-				copies_total,
-				effective_fraction * 100,
-				modifier_suffix
-			)
 		end
 	end
 
@@ -730,6 +733,41 @@ end
 ---@return table<string, number> keep_chances Section -> keep chance (0-100)
 function get_keep_chances(trader_object, trader_type)
 	return build_merged(trader_object, trader_type)
+end
+
+--- Counts items in a live trader's inventory without classifying sections or allocating tables.
+---@param trader_object game_object Live trader
+---@return integer total Total number of items in the trader inventory
+local function count_stock(trader_object)
+	local total = 0
+	trader_object:iterate_inventory(function()
+		total = total + 1
+	end, trader_object)
+	return total
+end
+
+-- internal: used by trader_customizer_hooks
+-- returns total (or nil), trader_object, reason; count errors are reported as "error"
+--- Validates a trader id and counts its inventory items without building a full snapshot.
+---@param trader_id integer Game object id
+---@return integer|nil total Total item count, or nil when the trader is not usable or counting failed
+---@return game_object|nil trader_object Live object, or nil when missing
+---@return "missing"|"not_ready"|"not_trader"|"error"|nil reason Nil on success
+function count_trader_stock(trader_id)
+	local trader_object, reason = check_trader(trader_id)
+	if reason then
+		return nil, trader_object, reason
+	end
+	local count_succeeded, total_or_error = pcall(count_stock, trader_object)
+	if not count_succeeded then
+		trader_customizer_utils.log_line(
+			"! [TraderCustomizer] count failed for id %s: %s",
+			tostring(trader_id),
+			tostring(total_or_error)
+		)
+		return nil, trader_object, "error"
+	end
+	return total_or_error, trader_object, nil
 end
 
 -- internal: used by trader_customizer_hooks

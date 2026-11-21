@@ -192,31 +192,22 @@ function get_trader_type(npc)
 	if not npc_storage then
 		return -1
 	end
-	local is_trader = false
-	if npc:character_community() == "trader" or npc:clsid() == clsid.script_trader or npc:clsid() == clsid.trader then
-		is_trader = true
-	end
-	local section_name = npc:section()
-	if section_name and string.find(section_name, "trader") then
-		is_trader = true
-	end
 	local logic_ini = npc_storage.ini
 	local section_logic_name = npc_storage.section_logic
-	if not section_logic_name and not is_trader then
+	if not logic_ini or not section_logic_name then
 		return -1
 	end
-	-- section_logic_name is nil for a trader that is not set up yet; r_string_ex needs a section
-	local trade_logic = logic_ini and section_logic_name and logic_ini:r_string_ex(section_logic_name, "trade")
+	local trade_logic = logic_ini:r_string_ex(section_logic_name, "trade")
 	if not trade_logic then
 		return -1
 	end
-	if string.find(trade_logic, "companion") then
+	if string.find(trade_logic, "companion", 1, true) then
 		return COMPANION
-	elseif string.find(trade_logic, "trade_generic_mechanic") then
+	elseif string.find(trade_logic, "trade_generic_mechanic", 1, true) then
 		return MECHANIC
-	elseif string.find(trade_logic, "trade_generic_barman") then
+	elseif string.find(trade_logic, "trade_generic_barman", 1, true) then
 		return BARMAN
-	elseif string.find(trade_logic, "trade_generic_medic") then
+	elseif string.find(trade_logic, "trade_generic_medic", 1, true) then
 		return MEDIC
 	end
 	return SUPPLIER
@@ -377,21 +368,22 @@ end
 -- Optional DXML integration
 -- ----------------------------------------------------------------------
 
-local dxml_detected_cache = false
+local dxml_detected_cache = nil
 
---- Returns true when DXML is installed: dxml_core is already loaded, or its script file exists. Caches a positive result.
+--- Returns true when DXML is installed: dxml_core is already loaded, or its script file exists. Caches the result.
 ---@return boolean dxml_installed True when DXML is present
 function is_dxml_installed()
-	if dxml_detected_cache then
+	if dxml_detected_cache ~= nil then
+		return dxml_detected_cache
+	end
+	if rawget(_G, "dxml_core") ~= nil then
+		dxml_detected_cache = true
 		return true
 	end
 	local call_succeeded, file_found = pcall(function()
 		return getFS():exist("$game_scripts$", "dxml_core.script")
 	end)
-	if rawget(_G, "dxml_core") ~= nil or (call_succeeded and file_found ~= nil and file_found ~= false) then
-		dxml_detected_cache = true
-		return true
-	end
-	return false
+	dxml_detected_cache = call_succeeded and file_found ~= nil and file_found ~= false
+	return dxml_detected_cache
 end
 

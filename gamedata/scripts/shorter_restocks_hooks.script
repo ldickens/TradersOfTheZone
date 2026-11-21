@@ -9,6 +9,7 @@
 ---@field next_restock GameTimeTable Target time of the next restock
 ---@field interval_seconds number Rolled gap in seconds used for the current schedule
 ---@field written_time GameTimeTable|nil Resupply time this mod last wrote into the trade profile (nil after an MCM change)
+---@field written_window_ms integer|nil In-memory restock window in milliseconds for the last written_time (not saved)
 
 -- Per-trader schedule records, keyed by trader game object id
 local records = {}
@@ -27,25 +28,43 @@ local function sync_trader_body(trader_id)
 	if not profile then
 		return nil
 	end
-	local profile_resupply_time = shorter_restocks_utils.copy_game_time_table(profile.resupply_time)
-	if not profile_resupply_time then
-		return nil
-	end
 	if shorter_restocks_regions.is_section_excluded(shorter_restocks_regions.get_trader_section(trader_id)) then
 		return nil
 	end
 
-	local settings = shorter_restocks.get_settings()
-	local current_time = shorter_restocks_utils.read_current_game_time()
+	local current_window_ms = shorter_restocks_schedule.restock_window_milliseconds()
 	local record = records[trader_id]
+	if
+		record
+		and record.next_restock ~= nil
+		and record.written_time ~= nil
+		and record.written_window_ms == current_window_ms
+		and shorter_restocks_utils.game_times_equal(profile.resupply_time, record.written_time)
+	then
+		return record
+	end
+
+	local profile_resupply_time = shorter_restocks_utils.copy_game_time_table(profile.resupply_time)
+	if not profile_resupply_time then
+		return nil
+	end
+
+	local settings = shorter_restocks.get_settings()
 	local needs_schedule = false
 	if not record then
 		-- first sighting: the profile still holds the vanilla last restock time
-		record = { last_restock = profile_resupply_time, next_restock = nil, interval_seconds = 0, written_time = nil }
+		record = {
+			last_restock = profile_resupply_time,
+			next_restock = nil,
+			interval_seconds = 0,
+			written_time = nil,
+			written_window_ms = nil,
+		}
 		records[trader_id] = record
 		needs_schedule = true
 	elseif record.written_time ~= nil and not shorter_restocks_utils.game_times_equal(profile_resupply_time, record.written_time) then
 		-- the profile no longer holds what we wrote, so the vanilla update restocked the trader just now
+		local current_time = shorter_restocks_utils.read_current_game_time()
 		record.last_restock = current_time
 		needs_schedule = true
 		if settings.debug_mode then
@@ -71,12 +90,13 @@ local function sync_trader_body(trader_id)
 
 	-- vanilla restocks when now - resupply_time >= window, so the written time is the target minus the window
 	local write_time = shorter_restocks_utils.milliseconds_to_game_time(
-		shorter_restocks_utils.game_time_to_milliseconds(record.next_restock) - shorter_restocks_schedule.restock_window_milliseconds()
+		shorter_restocks_utils.game_time_to_milliseconds(record.next_restock) - current_window_ms
 	)
 	if not shorter_restocks_utils.game_times_equal(profile.resupply_time, write_time) then
 		profile.resupply_time = shorter_restocks_utils.copy_game_time_table(write_time)
 	end
-	record.written_time = shorter_restocks_utils.copy_game_time_table(write_time)
+	record.written_time = write_time
+	record.written_window_ms = current_window_ms
 	return record
 end
 
@@ -110,7 +130,7 @@ end
 local function sync_before_update(trader_id)
 	local settings = shorter_restocks.get_settings()
 	if trader_id and settings.enable then
-		pcall(sync_trader, trader_id)
+		sync_trader(trader_id)
 	end
 end
 
@@ -121,7 +141,7 @@ end
 local function sync_after_update(trader_id, ...)
 	local settings = shorter_restocks.get_settings()
 	if trader_id and settings.enable then
-		pcall(sync_trader, trader_id)
+		sync_trader(trader_id)
 	end
 	return ...
 end
@@ -143,6 +163,9 @@ function install_trade_update_hook()
 	---@param force_refresh boolean|nil Passed through to the original
 	---@return any ... Original trade_manager.update return values, unchanged
 	trade_manager.update = function(npc, force_refresh)
+		if not shorter_restocks.get_settings().enable then
+			return original_update(npc, force_refresh)
+		end
 		local id_read_succeeded, trader_id = pcall(read_object_id, npc)
 		if not id_read_succeeded then
 			trader_id = nil
@@ -233,6 +256,7 @@ local function reroll_record(trader_id, record)
 	record.next_restock = next_restock
 	record.interval_seconds = interval_seconds
 	record.written_time = nil
+	record.written_window_ms = nil
 end
 
 -- internal: used by shorter_restocks.script

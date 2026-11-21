@@ -11,9 +11,6 @@ MS_PER_MINUTE = 60 * MS_PER_SECOND
 MS_PER_HOUR = 60 * MS_PER_MINUTE
 MS_PER_DAY = 24 * MS_PER_HOUR
 
--- Field names of a GameTimeTable, in the order they are copied
-local GAME_TIME_FIELDS = { "Y", "M", "D", "h", "m", "s", "ms" }
-
 -- Region names, and the MCM keys that hold each region's gap range in hours
 REGION_SETTING_KEYS = {
 	south = { min = "south_min_hours", max = "south_max_hours" },
@@ -163,15 +160,32 @@ function copy_game_time_table(source_value)
 	if type(source_value) ~= "table" then
 		return nil
 	end
-	local copied_time = {}
-	for _, field_name in ipairs(GAME_TIME_FIELDS) do
-		local field_value = source_value[field_name]
-		if type(field_value) ~= "number" then
-			return nil
-		end
-		copied_time[field_name] = field_value
+	local year_value = source_value.Y
+	local month_value = source_value.M
+	local day_value = source_value.D
+	local hour_value = source_value.h
+	local minute_value = source_value.m
+	local second_value = source_value.s
+	local millisecond_value = source_value.ms
+	if type(year_value) ~= "number"
+		or type(month_value) ~= "number"
+		or type(day_value) ~= "number"
+		or type(hour_value) ~= "number"
+		or type(minute_value) ~= "number"
+		or type(second_value) ~= "number"
+		or type(millisecond_value) ~= "number"
+	then
+		return nil
 	end
-	return copied_time
+	return {
+		Y = year_value,
+		M = month_value,
+		D = day_value,
+		h = hour_value,
+		m = minute_value,
+		s = second_value,
+		ms = millisecond_value,
+	}
 end
 
 --- Checks whether two GameTimeTables hold the same seven fields.
@@ -182,12 +196,13 @@ function game_times_equal(first_time, second_time)
 	if type(first_time) ~= "table" or type(second_time) ~= "table" then
 		return false
 	end
-	for _, field_name in ipairs(GAME_TIME_FIELDS) do
-		if first_time[field_name] ~= second_time[field_name] then
-			return false
-		end
-	end
-	return true
+	return first_time.Y == second_time.Y
+		and first_time.M == second_time.M
+		and first_time.D == second_time.D
+		and first_time.h == second_time.h
+		and first_time.m == second_time.m
+		and first_time.s == second_time.s
+		and first_time.ms == second_time.ms
 end
 
 --- Formats a GameTimeTable for trace lines ("YYYY-MM-DD hh:mm").

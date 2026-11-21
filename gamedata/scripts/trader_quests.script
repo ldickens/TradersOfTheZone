@@ -11,6 +11,7 @@ local SECONDS_PER_HOUR = 3600
 local NEWS_SHOW_MS = 10000
 local SIGHT_RADIUS_METERS = 100
 local SMART_MIN_ACTOR_DISTANCE_METERS = 100
+local SMART_MIN_ACTOR_DISTANCE_METERS_SQR = SMART_MIN_ACTOR_DISTANCE_METERS * SMART_MIN_ACTOR_DISTANCE_METERS
 local FALLBACK_TRADER_ICON = "ui_iconsTotal_grouping"
 local FALLBACK_TRADER_NAME_ID = "st_trader_quests_trader_fallback"
 local FALLBACK_PART_NAME_ID = "st_trader_quests_part_fallback"
@@ -85,6 +86,7 @@ local hooks_installed = false
 local section_exists_cache = {}
 local last_orphan_sweep_ms = nil
 local mcm_read_warning_logged = false
+local scratch_game_time = nil
 
 ---Walks an MCM group list and records the default and the MCM key path of every option, nested groups included.
 ---@param option_groups table[] MCM "gr" list of a menu or a page
@@ -231,13 +233,16 @@ local function game_time_to_table(game_time)
 	return { Y = year, M = month, D = day, h = hour, m = minute, s = second, ms = millisecond }
 end
 
----Converts a saved time table back to a game CTime. Ported from the TraderRequests time helpers.
+---Converts a saved time table back to a shared scratch game CTime. Ported from the TraderRequests time helpers.
+---The returned userdata is reused across calls, so callers must not hold two results at once.
 ---@param time_table TraderQuestsGameTime saved time
----@return userdata game_time CTime of the game
+---@return userdata game_time shared scratch CTime set to time_table
 local function table_to_game_time(time_table)
-	local game_time = game.CTime()
-	game_time:set(time_table.Y, time_table.M, time_table.D, time_table.h, time_table.m, time_table.s, time_table.ms)
-	return game_time
+	if scratch_game_time == nil then
+		scratch_game_time = game.CTime()
+	end
+	scratch_game_time:set(time_table.Y, time_table.M, time_table.D, time_table.h, time_table.m, time_table.s, time_table.ms)
+	return scratch_game_time
 end
 
 ---Returns the current game time as a saved time table.
@@ -264,8 +269,12 @@ end
 ---@param record TraderQuestsRescueRecord|TraderQuestsRouteRecord quest record with last_reminder_day
 ---@return boolean reminder_due true when the reminder should be sent now
 function is_morning_reminder_due(record)
-	local _, _, _, current_hour = game.get_game_time():get()
-	return current_hour >= MORNING_REMINDER_HOUR and record.last_reminder_day ~= get_game_day_key()
+	local year, month, day, current_hour = game.get_game_time():get()
+	if current_hour < MORNING_REMINDER_HOUR then
+		return false
+	end
+	local current_day_key = year * 10000 + month * 100 + day
+	return record.last_reminder_day ~= current_day_key
 end
 
 ---Returns true when a character is alive. A missing server object or a failed read counts as not alive.
@@ -399,13 +408,14 @@ function filter_existing_sections(section_names)
 	return existing_sections
 end
 
----Scores a candidate smart: the graph distance from the actor to the smart plus, when the trader is known, from the smart to the trader.
+---Scores a candidate smart: the graph distance from the actor to the smart plus from the smart to the trader.
 ---@param smart_object any server smart terrain object
----@param trader_server any server object of the trader
+---@param actor_game_vertex_id integer game vertex id of the actor
+---@param trader_game_vertex_id integer game vertex id of the trader
 ---@return number score smaller is nearer
-local function smart_distance_score(smart_object, trader_server)
-	local actor_to_smart = utils_obj.graph_distance(db.actor:game_vertex_id(), smart_object.m_game_vertex_id)
-	local smart_to_trader = utils_obj.graph_distance(smart_object.m_game_vertex_id, trader_server.m_game_vertex_id)
+local function smart_distance_score(smart_object, actor_game_vertex_id, trader_game_vertex_id)
+	local actor_to_smart = utils_obj.graph_distance(actor_game_vertex_id, smart_object.m_game_vertex_id)
+	local smart_to_trader = utils_obj.graph_distance(smart_object.m_game_vertex_id, trader_game_vertex_id)
 	return actor_to_smart + smart_to_trader
 end
 
@@ -421,18 +431,25 @@ function choose_quest_smart(trader_id)
 	local actor_server = sim:actor()
 	local actor_position = db.actor:position()
 	local graph = game_graph()
+	local actor_game_vertex_id = db.actor:game_vertex_id()
+	local actor_level_id = actor_server and graph:vertex(actor_server.m_game_vertex_id):level_id()
+	local trader_game_vertex_id = trader_server.m_game_vertex_id
+	local trader_level_id = graph:vertex(trader_game_vertex_id):level_id()
 	local best_smart_object = nil
 	local best_score = nil
 	for smart_name, smart_object in pairs(SIMBOARD.smarts_by_names) do
 		if smart_object ~= nil and simulation_objects.available_by_id[smart_object.id] == true and not simulation_objects.base_smarts[smart_name] then
-			local level_name = sim:level_name(graph:vertex(smart_object.m_game_vertex_id):level_id())
+			local smart_level_id = graph:vertex(smart_object.m_game_vertex_id):level_id()
+			local level_name = sim:level_name(smart_level_id)
 			if not BLACKLISTED_LEVEL_NAMES[level_name] then
-				local on_actor_level = simulation_objects.is_on_the_same_level(smart_object, actor_server)
-				local on_trader_level = simulation_objects.is_on_the_same_level(smart_object, trader_server)
-				local near_actor_level = on_actor_level or simulation_objects.is_on_the_nearby_level(smart_object, actor_server)
-				local far_enough = (not on_actor_level) or smart_object.position:distance_to(actor_position) > SMART_MIN_ACTOR_DISTANCE_METERS
-				if (on_trader_level or near_actor_level) and far_enough then
-					local score = smart_distance_score(smart_object, trader_server)
+				local on_actor_level = smart_level_id == actor_level_id
+				local on_trader_level = smart_level_id == trader_level_id
+				local level_qualifies = on_trader_level or on_actor_level
+					or simulation_objects.is_on_the_nearby_level(smart_object, actor_server)
+				local far_enough = (not on_actor_level)
+					or smart_object.position:distance_to_sqr(actor_position) > SMART_MIN_ACTOR_DISTANCE_METERS_SQR
+				if level_qualifies and far_enough then
+					local score = smart_distance_score(smart_object, actor_game_vertex_id, trader_game_vertex_id)
 					if best_score == nil or score < best_score then
 						best_score = score
 						best_smart_object = smart_object
@@ -537,9 +554,13 @@ end
 ---@param trader_id integer game object id of the trader
 ---@return boolean limited_now true while the trader's stock is limited
 function is_limited_stock_active(trader_id)
+	if next(quest_state.limited_stock) == nil then
+		return false
+	end
+	local now_game_time = game.get_game_time()
 	local active_for_trader = false
 	for limited_trader_id, limited_entry in pairs(quest_state.limited_stock) do
-		if seconds_since(limited_entry.started_at) < limited_entry.duration_hours * SECONDS_PER_HOUR then
+		if now_game_time:diffSec(table_to_game_time(limited_entry.started_at)) < limited_entry.duration_hours * SECONDS_PER_HOUR then
 			if limited_trader_id == trader_id then
 				active_for_trader = true
 			end
@@ -680,9 +701,21 @@ local function send_morning_reminders()
 	end
 end
 
----Runs the orphan sweep when ORPHAN_SWEEP_INTERVAL_MS has passed since the last one, then the morning reminders when the setting is on. Skipped while there is no actor or the mod is off.
+---Runs the orphan sweep and, when the setting is on, the morning reminders.
 ---@return nil
 local function run_orphan_sweep_if_due()
+	sweep_orphaned_records()
+	if get_setting("morning_reminders") then
+		send_morning_reminders()
+	end
+end
+
+---Engine callback actor_on_update. Short-circuits before pcall when no quest is active, the mod is off, or the sweep interval has not elapsed; the body is pcall-guarded so a failure never reaches the game loop.
+---@return nil
+local function on_actor_update()
+	if quest_state.rescue_record == nil and quest_state.route_record == nil then
+		return
+	end
 	if db.actor == nil or not get_setting("enable") then
 		return
 	end
@@ -691,15 +724,6 @@ local function run_orphan_sweep_if_due()
 		return
 	end
 	last_orphan_sweep_ms = now_ms
-	sweep_orphaned_records()
-	if get_setting("morning_reminders") then
-		send_morning_reminders()
-	end
-end
-
----Engine callback actor_on_update. The body is pcall-guarded so a failure never reaches the game loop.
----@return nil
-local function on_actor_update()
 	local update_ok, update_error = pcall(run_orphan_sweep_if_due)
 	if not update_ok then
 		log_error("orphan sweep failed: %s", tostring(update_error))

@@ -25,6 +25,7 @@ local BANK_BOX_SECTION = "ellion_bank_box"
 local HIDDEN_BOX_SECTION = "hidden_box"
 local WORKSHOP_STASH_SECTION = "workshop_stash"
 local PLACEABLE_SECTION_PREFIX = "placeable_"
+local PLACEABLE_SECTION_PREFIX_LEN = #PLACEABLE_SECTION_PREFIX
 local BACKPACK_STASH_SECTION = "inv_backpack"
 local BIND_CONTAINER_MARKER = "bind_container"
 local KEEP_LIST_INI_PATH = "items\\settings\\backpack_stash.ltx"
@@ -281,24 +282,37 @@ local function is_workshop_stash_id(box_id)
 	return false
 end
 
----Checks whether a box must never be robbed. Checked first in every path: the tracking, the open roll and track_stash.
----@param box_id integer id of the box server object
+---Checks whether a box section name is always protected or protected by current settings.
 ---@param section_name string section name of the box
----@return boolean is_protected true when the box is a bank, a hidden box, a protected section, a safe workshop storage or a safe placed Hideout Furniture stash
-local function is_protected_stash(box_id, section_name)
+---@return boolean is_protected_section true when the section is a bank, a hidden box, a protected section, a safe workshop storage section or a safe placed Hideout Furniture section
+local function is_protected_stash_section(section_name)
 	if section_name == BANK_BOX_SECTION or section_name == HIDDEN_BOX_SECTION then
 		return true
 	end
 	if protected_stash_sections[section_name] then
 		return true
 	end
+	if settings.workshop_safe == true and section_name == WORKSHOP_STASH_SECTION then
+		return true
+	end
+	if settings.placeable_safe == true and string.sub(section_name, 1, PLACEABLE_SECTION_PREFIX_LEN) == PLACEABLE_SECTION_PREFIX then
+		return true
+	end
+	return false
+end
+
+---Checks whether a box must never be robbed. Checked first in every path: the tracking, the open roll and track_stash.
+---@param box_id integer id of the box server object
+---@param section_name string section name of the box
+---@return boolean is_protected true when the box is a bank, a hidden box, a protected section, a safe workshop storage or a safe placed Hideout Furniture stash
+local function is_protected_stash(box_id, section_name)
+	if is_protected_stash_section(section_name) then
+		return true
+	end
 	if ellion_trader_banking.is_bank_box_id(box_id) then
 		return true
 	end
-	if settings.workshop_safe == true and (section_name == WORKSHOP_STASH_SECTION or is_workshop_stash_id(box_id)) then
-		return true
-	end
-	if settings.placeable_safe == true and string.sub(section_name, 1, string.len(PLACEABLE_SECTION_PREFIX)) == PLACEABLE_SECTION_PREFIX then
+	if settings.workshop_safe == true and is_workshop_stash_id(box_id) then
 		return true
 	end
 	return false
@@ -387,7 +401,15 @@ end
 ---@param box_object game_object the box the item went into
 ---@return nil
 local function track_put_in_box(box_object)
-	track_stash(box_object:id())
+	local box_id = box_object:id()
+	if tracked_stashes[box_id] then
+		return
+	end
+	local box_section = box_object:section()
+	if is_protected_stash_section(box_section) then
+		return
+	end
+	track_stash(box_id)
 end
 
 ---Body of the actor_on_stash_create callback: starts depletion for the stash the player just made. Runs under run_guarded.

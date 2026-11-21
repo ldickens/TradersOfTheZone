@@ -139,12 +139,21 @@ local UPGRADE_OFFER_TEXT_ID = "st_ellion_trader_banking_upgrade_offer_npc"
 ---@field item_weight number weight of the item in kg
 ---@field expires_at_ms number time_global value after which the move no longer counts
 
+---Cached weight and item ids of a bank box for one game millisecond. Holds plain numbers and an id set only, never game objects.
+---@class EllionTraderBankingBoxWeightCache
+---@field box_id integer id of the cached bank box
+---@field time_ms number time_global value when the cache was populated
+---@field stored_weight number total weight of the stored items in kg
+---@field stored_item_ids table<integer, boolean> set of the stored item ids, keys are ids and values are true
+
 ---@type EllionTraderBankingData
 local bank_data = { banks = {} }
 local open_deadline_ms = 0
 
 -- Accepted moves into banks, item id -> EllionTraderBankingPendingMove.
 local pending_moves = {}
+---@type EllionTraderBankingBoxWeightCache|nil
+local box_weight_cache = nil
 local last_refusal_message_ms = 0
 
 -- Rank tier minimums read from the game settings, nil until the first read by get_rank_tier_minimums.
@@ -414,23 +423,43 @@ local function get_server_profile_id(server_object)
 	if not IsStalker(nil, server_object:clsid()) then
 		return nil
 	end
-	local profile_ok, profile_id = pcall(server_object.profile_name, server_object)
-	if not profile_ok then
+	if type(server_object.profile_name) ~= "function" then
 		return nil
 	end
-	return profile_id
+	return server_object:profile_name()
 end
 
----Scans every server object id once and caches the ids of the bank traders. The profile of a trader is its specific_character id. Runs under the callers' pcall.
+---Scans server object ids and caches the ids of the bank traders, stopping early once all enabled bank traders are found. The profile of a trader is its specific_character id. Runs under the callers' pcall.
 ---@return nil
 local function scan_trader_server_objects()
 	trader_server_scan_done = true
+	trader_server_object_ids = {}
+	local expected_count = 0
+	for _, is_enabled in pairs(bank_traders) do
+		if is_enabled then
+			expected_count = expected_count + 1
+		end
+	end
+	if expected_count == 0 then
+		return
+	end
+	local simulator = alife()
+	if not simulator then
+		return
+	end
+	local found_count = 0
 	for object_id = 1, SERVER_OBJECT_ID_LIMIT do
-		local server_object = alife_object(object_id)
+		local server_object = simulator:object(object_id)
 		if server_object then
 			local profile_id = get_server_profile_id(server_object)
 			if profile_id and bank_traders[profile_id] then
+				if trader_server_object_ids[profile_id] == nil then
+					found_count = found_count + 1
+				end
 				trader_server_object_ids[profile_id] = object_id
+				if found_count >= expected_count then
+					break
+				end
 			end
 		end
 	end
@@ -601,6 +630,26 @@ local function get_box_stored_weight(box_object)
 	return stored_weight, stored_item_ids
 end
 
+---Returns the cached stored weight and item id set of a bank box for the current millisecond, refreshing on a different box or millisecond.
+---@param box_object game_object the bank box
+---@param box_id integer id of the bank box server object
+---@param now_ms number current time_global value in milliseconds
+---@return number stored_weight total weight of the stored items in kg
+---@return table<integer, boolean> stored_item_ids set of the stored item ids, keys are ids and values are true
+local function get_cached_box_stored_weight(box_object, box_id, now_ms)
+	if box_weight_cache and box_weight_cache.box_id == box_id and box_weight_cache.time_ms == now_ms then
+		return box_weight_cache.stored_weight, box_weight_cache.stored_item_ids
+	end
+	local stored_weight, stored_item_ids = get_box_stored_weight(box_object)
+	box_weight_cache = {
+		box_id = box_id,
+		time_ms = now_ms,
+		stored_weight = stored_weight,
+		stored_item_ids = stored_item_ids,
+	}
+	return stored_weight, stored_item_ids
+end
+
 ---Drops expired and already stored pending moves, then sums the weight of the pending moves still open for a bank.
 ---@param box_id integer id of the bank box server object
 ---@param stored_item_ids table<integer, boolean> set of the item ids already stored in the box
@@ -650,9 +699,10 @@ local function check_item_move(npc_from, npc_to, item_object)
 		return false, nil
 	end
 	local box_id = npc_to:id()
+	local now_ms = time_global()
 	local capacity_kg = get_bank_capacity_kg(box_id)
 	local item_weight = item_object:weight()
-	local stored_weight, stored_item_ids = get_box_stored_weight(npc_to)
+	local stored_weight, stored_item_ids = get_cached_box_stored_weight(npc_to, box_id, now_ms)
 	local pending_weight = get_pending_weight(box_id, stored_item_ids)
 	local reserved_weight = get_box_reserved_weight_kg(box_id)
 	local total_weight = stored_weight + pending_weight + reserved_weight + item_weight
@@ -662,7 +712,7 @@ local function check_item_move(npc_from, npc_to, item_object)
 	pending_moves[item_object:id()] = {
 		box_id = box_id,
 		item_weight = item_weight,
-		expires_at_ms = time_global() + PENDING_MOVE_EXPIRY_MS,
+		expires_at_ms = now_ms + PENDING_MOVE_EXPIRY_MS,
 	}
 	return false, nil
 end
@@ -1148,6 +1198,7 @@ end
 ---@param m_data table save data of the engine
 ---@return nil
 local function load_state(m_data)
+	box_weight_cache = nil
 	local saved_data = m_data[SAVE_KEY]
 	if type(saved_data) == "table" then
 		bank_data = saved_data

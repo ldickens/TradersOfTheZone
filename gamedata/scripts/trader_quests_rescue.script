@@ -24,8 +24,12 @@ local OUTCOME_DEAD = "dead"
 local OUTCOME_STASH = "stash"
 local STAGE_ESCORT = 1
 local DEAD_BODY_RADIUS_METERS = 5
+local DEAD_BODY_RADIUS_METERS_SQR = DEAD_BODY_RADIUS_METERS * DEAD_BODY_RADIUS_METERS
 local FREED_RADIUS_METERS = 30
+local FREED_RADIUS_METERS_SQR = FREED_RADIUS_METERS * FREED_RADIUS_METERS
 local ESCORT_DELIVERY_RADIUS_METERS = 10
+local ESCORT_DELIVERY_RADIUS_METERS_SQR = ESCORT_DELIVERY_RADIUS_METERS * ESCORT_DELIVERY_RADIUS_METERS
+local ORDER_CHECK_INTERVAL_MS = 5000
 local MIN_CONDITION_FRACTION = 0.001
 local MAX_CONDITION_FRACTION = 0.999
 local FALLBACK_TRADER_ICON = "ui_iconsTotal_grouping"
@@ -71,6 +75,18 @@ local TEXT_REMINDER_MESSAGE = "st_trader_quests_rescue_reminder_msg"
 ---@field failed_rolls integer failed restocks so far
 ---@field chance_percent number chance that was rolled
 
+local last_order_check_ms = nil
+local last_order_check_order_id = nil
+local captors_cleared_order_id = nil
+
+---Resets session-local poll caches when a rescue starts, ends, or a save is loaded.
+---@return nil
+local function reset_rescue_poll_caches()
+	last_order_check_ms = nil
+	last_order_check_order_id = nil
+	captors_cleared_order_id = nil
+end
+
 ---Clamps a value between two bounds.
 ---@param value number value to clamp
 ---@param lowest number lower bound
@@ -100,23 +116,31 @@ local function roll_outcome()
 end
 
 ---Returns true when the captors are gone: no captor squad, no server object for it, or no members left.
+---Caches the cleared order id for the session so repeated polls do not re-query alife_object.
 ---@param record TraderQuestsRescueRecord rescue record
 ---@return boolean captors_gone true when nobody holds the courier
 local function captors_are_gone(record)
-	local captor_squad = trader_quests.find_quest_squad(record.captor_squad_id, record.captor_section)
-	if captor_squad == nil then
+	if captors_cleared_order_id ~= nil and captors_cleared_order_id == record.order_id then
 		return true
 	end
-	return captor_squad:npc_count() == 0
+	local captor_squad = trader_quests.find_quest_squad(record.captor_squad_id, record.captor_section)
+	if captor_squad == nil or captor_squad:npc_count() == 0 then
+		captors_cleared_order_id = record.order_id
+		return true
+	end
+	return false
 end
 
 ---Returns true when the courier is dead. An online courier is checked as a game object, an offline one through its server object. A missing server object counts as dead.
 ---@param record TraderQuestsRescueRecord rescue record
+---@param live_courier game_object|boolean|nil already-fetched online courier object, false when already checked and offline, or nil to look up here
 ---@return boolean courier_dead true when the courier is dead or gone
-local function courier_is_dead(record)
-	local courier_object = level.object_by_id(record.courier_npc_id)
-	if courier_object then
-		return not courier_object:alive()
+local function courier_is_dead(record, live_courier)
+	if live_courier == nil then
+		live_courier = level.object_by_id(record.courier_npc_id)
+	end
+	if live_courier then
+		return not live_courier:alive()
 	end
 	local se_courier = alife_object(record.courier_npc_id)
 	if se_courier == nil then
@@ -129,15 +153,26 @@ local function courier_is_dead(record)
 end
 
 ---Returns true when the trader's order still exists in TraderRequests. A missing order means the trader is gone or the order was closed.
+---Throttles positive checks to once every ORDER_CHECK_INTERVAL_MS for the active order.
 ---@param record TraderQuestsRescueRecord rescue record
 ---@return boolean order_exists true when the order is still listed for the trader
 local function order_still_exists(record)
+	local now_ms = time_global()
+	if last_order_check_order_id ~= nil
+		and last_order_check_order_id == record.order_id
+		and last_order_check_ms ~= nil
+		and now_ms >= last_order_check_ms
+		and now_ms - last_order_check_ms < ORDER_CHECK_INTERVAL_MS then
+		return true
+	end
 	local trader_orders = trader_requests.get_orders(record.trader_id)
 	if type(trader_orders) ~= "table" then
 		return false
 	end
 	for _, order_copy in ipairs(trader_orders) do
 		if order_copy.order_id == record.order_id then
+			last_order_check_order_id = record.order_id
+			last_order_check_ms = now_ms
 			return true
 		end
 	end
@@ -243,6 +278,7 @@ end
 ---@return nil
 local function finish_rescue(record, resolution, message_text, was_escorting, remove_courier_squad)
 	quest_state.rescue_record = nil
+	reset_rescue_poll_caches()
 	if resolution ~= nil then
 		resolve_part(record, resolution)
 	end
@@ -327,11 +363,15 @@ end
 ---@return string|nil status "complete" or "fail" when the quest ends, nil while it runs
 local function run_escort_stage(record)
 	local courier_squad = trader_quests.find_quest_squad(record.courier_squad_id, COURIER_SQUAD_SECTION)
-	if courier_squad == nil or courier_is_dead(record) then
+	if courier_squad == nil then
 		finish_rescue(record, "lost", format_translated(TEXT_LOST_MESSAGE), true, false)
 		return "fail"
 	end
 	local courier_object = level.object_by_id(record.courier_npc_id)
+	if courier_is_dead(record, courier_object or false) then
+		finish_rescue(record, "lost", format_translated(TEXT_LOST_MESSAGE), true, false)
+		return "fail"
+	end
 	if courier_object == nil then
 		if not record.teleport_pending then
 			TeleportSquad(courier_squad, db.actor:position(), db.actor:level_vertex_id(), db.actor:game_vertex_id())
@@ -342,7 +382,7 @@ local function run_escort_stage(record)
 	end
 	record.teleport_pending = false
 	local trader_object = level.object_by_id(record.trader_id)
-	if trader_object and courier_object:position():distance_to(trader_object:position()) <= ESCORT_DELIVERY_RADIUS_METERS then
+	if trader_object and courier_object:position():distance_to_sqr(trader_object:position()) <= ESCORT_DELIVERY_RADIUS_METERS_SQR then
 		finish_rescue(record, "rescued", format_translated(TEXT_RESCUED_MESSAGE), true, true)
 		return "complete"
 	end
@@ -365,18 +405,23 @@ local function run_rescue_stage(record, task_object)
 			courier_object:kill(courier_object)
 			return nil
 		end
-		if courier_object and captors_are_gone(record) and courier_object:position():distance_to(db.actor:position()) <= DEAD_BODY_RADIUS_METERS then
+		if courier_object
+			and courier_object:position():distance_to_sqr(db.actor:position()) <= DEAD_BODY_RADIUS_METERS_SQR
+			and captors_are_gone(record) then
 			finish_rescue(record, "lost", format_translated(TEXT_DEAD_MESSAGE), false, false)
 			return "fail"
 		end
 		return nil
 	end
-	if courier_is_dead(record) or trader_quests.find_quest_squad(record.courier_squad_id, COURIER_SQUAD_SECTION) == nil then
+	if courier_is_dead(record, courier_object or false)
+		or trader_quests.find_quest_squad(record.courier_squad_id, COURIER_SQUAD_SECTION) == nil then
 		finish_rescue(record, "lost", format_translated(TEXT_LOST_MESSAGE), false, false)
 		return "fail"
 	end
-	local freed_now = captors_are_gone(record) and courier_object ~= nil and courier_object:alive()
-		and courier_object:position():distance_to(db.actor:position()) <= FREED_RADIUS_METERS
+	local freed_now = courier_object ~= nil
+		and courier_object:alive()
+		and courier_object:position():distance_to_sqr(db.actor:position()) <= FREED_RADIUS_METERS_SQR
+		and captors_are_gone(record)
 	if not freed_now then
 		return nil
 	end
@@ -593,10 +638,12 @@ local function start_rescue(part_failure)
 		return
 	end
 	quest_state.rescue_record = record
+	reset_rescue_poll_caches()
 	local give_call_ok, given = pcall(give_rescue_task, trader_id)
 	if not give_call_ok or not given then
 		log_warning("[%s] rescue task could not be given: %s", tostring(order_id), tostring(given))
 		quest_state.rescue_record = nil
+		reset_rescue_poll_caches()
 		undo_rescue_start(record)
 		return
 	end
@@ -676,9 +723,16 @@ function check_orphaned_record()
 	end
 end
 
+---Engine callback load_state. Resets session-local poll caches when a save is loaded.
+---@return nil
+local function on_load_state()
+	reset_rescue_poll_caches()
+end
+
 ---Checks the saved rescue after a load: a record whose task is gone ends as lost, and holds that no rescue owns are released. Squads that vanished are handled by the status functor.
 ---@return nil
 function validate_after_load()
+	reset_rescue_poll_caches()
 	if not trader_quests.get_setting("enable") then
 		return
 	end
@@ -724,5 +778,6 @@ function install_rescue_hooks()
 	end
 	local listeners = requests_module.on_part_search_failed_listeners
 	listeners[#listeners + 1] = on_part_search_failed
+	RegisterScriptCallback("load_state", on_load_state)
 	return true
 end

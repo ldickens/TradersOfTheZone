@@ -49,6 +49,12 @@ local DEPLETION_GROUP_SET = {
 	ungrouped = true,
 }
 
+-- Group key -> MCM option id for that group's rate
+local RATE_KEY = {}
+for group_key in pairs(DEPLETION_GROUP_SET) do
+	RATE_KEY[group_key] = group_key .. "_rate"
+end
+
 -- MCM options that live on the tc_general page of the main mod (every other option is tc_depletion)
 local MAIN_GENERAL_KEY_SET = { enable = true, debug_mode = true }
 
@@ -222,6 +228,9 @@ trader_keys = {
 -- Trader id -> ResupplyTime of the trader's clock (the last tick, or the last restock)
 local last_tick = {}
 
+-- Trader id -> cached CTime matching last_tick[trader_id] (runtime cache only, never saved)
+local last_tick_ctime = {}
+
 -- Trader id -> seconds already elapsed toward the next tick (never negative). Saved with the clock.
 local carry_seconds = {}
 
@@ -231,6 +240,8 @@ local known_traders = {}
 local hooks_installed = false
 local poll_scheduled = false
 local inventory_window_open = false
+local cached_now_game_time = nil
+local cached_now_table = nil
 
 -- ----------------------------------------------------------------------
 -- Settings
@@ -271,6 +282,61 @@ end
 -- Clock
 -- ----------------------------------------------------------------------
 
+--- Returns a plain ResupplyTime copy for now_game_time, computing c2t lazily at most once per poll.
+---@param now_game_time userdata CTime of the current game time
+---@return ResupplyTime now_table Plain copy of now_game_time
+local function get_now_table(now_game_time)
+	if cached_now_game_time == now_game_time and cached_now_table ~= nil then
+		return cached_now_table
+	end
+	local now_table = trader_customizer_utils.c2t(now_game_time)
+	if cached_now_game_time == now_game_time then
+		cached_now_table = now_table
+	end
+	return now_table
+end
+
+--- Returns the cached CTime for a trader's saved clock, building and caching it if missing.
+---@param trader_id integer Trader game object id
+---@param saved_time ResupplyTime Plain saved clock table
+---@return userdata saved_ctime Cached CTime for saved_time
+local function get_saved_ctime(trader_id, saved_time)
+	local saved_ctime = last_tick_ctime[trader_id]
+	if saved_ctime == nil then
+		saved_ctime = trader_customizer_utils.t2c(saved_time)
+		last_tick_ctime[trader_id] = saved_ctime
+	end
+	return saved_ctime
+end
+
+--- Returns true when a trader needs validation and clock processing this poll (no clock yet, or at least one tick due).
+--- When an existing clock is ahead of game time, resets it to now without requesting validation.
+---@param trader_id integer Trader game object id
+---@param now_game_time userdata CTime of the current game time
+---@return boolean tick_due True when get_valid_trader and advance_clock should run
+local function has_due_tick(trader_id, now_game_time)
+	local tick_minutes = settings.tick_minutes
+	local max_ticks = settings.max_catchup_ticks
+	if type(tick_minutes) ~= "number" or tick_minutes <= 0 or type(max_ticks) ~= "number" then
+		return false
+	end
+	local saved_time = last_tick[trader_id]
+	if saved_time == nil then
+		return true
+	end
+	local raw_diff_seconds = now_game_time:diffSec(get_saved_ctime(trader_id, saved_time))
+	if raw_diff_seconds < 0 then
+		-- clock is ahead of game time (for example after a save from another run): restart it
+		last_tick[trader_id] = get_now_table(now_game_time)
+		last_tick_ctime[trader_id] = now_game_time
+		carry_seconds[trader_id] = 0
+		return false
+	end
+	local elapsed_seconds = raw_diff_seconds + (carry_seconds[trader_id] or 0)
+	local tick_seconds = tick_minutes * SECONDS_PER_MINUTE
+	return math.floor(elapsed_seconds / tick_seconds) > 0
+end
+
 --- Works out how many ticks are due for a trader and moves its clock. A trader with no clock (no restock record yet)
 --- starts from the half-cycle assumption: last_tick is now and carry_seconds is half a restock cycle, so the normal
 --- maths below may run ticks at once. Elapsed time is measured from last_tick plus carry_seconds, so a partial tick is
@@ -285,11 +351,14 @@ local function advance_clock(trader_id, now_game_time)
 	if type(tick_minutes) ~= "number" or tick_minutes <= 0 or type(max_ticks) ~= "number" then
 		return 0
 	end
-	local now_table = trader_customizer_utils.c2t(now_game_time)
 	local saved_time = last_tick[trader_id]
+	local saved_ctime
 	if saved_time == nil then
+		local now_table = get_now_table(now_game_time)
 		saved_time = now_table
+		saved_ctime = now_game_time
 		last_tick[trader_id] = now_table
+		last_tick_ctime[trader_id] = now_game_time
 		local half_cycle_seconds
 		local shorter_restocks_module = trader_customizer_utils.get_shorter_restocks()
 		if shorter_restocks_module then
@@ -311,11 +380,14 @@ local function advance_clock(trader_id, now_game_time)
 		end
 		carry_seconds[trader_id] = half_cycle_seconds
 		trace("trader %s: no restock record, assuming the last restock was half a cycle ago", tostring(trader_id))
+	else
+		saved_ctime = get_saved_ctime(trader_id, saved_time)
 	end
-	local raw_diff_seconds = now_game_time:diffSec(trader_customizer_utils.t2c(saved_time))
+	local raw_diff_seconds = now_game_time:diffSec(saved_ctime)
 	if raw_diff_seconds < 0 then
 		-- clock is ahead of game time (for example after a save from another run): restart it
-		last_tick[trader_id] = now_table
+		last_tick[trader_id] = get_now_table(now_game_time)
+		last_tick_ctime[trader_id] = now_game_time
 		carry_seconds[trader_id] = 0
 		return 0
 	end
@@ -326,13 +398,16 @@ local function advance_clock(trader_id, now_game_time)
 		-- less than one tick so far: keep last_tick and carry, so elapsed time keeps accumulating from saved_time
 		return 0
 	end
+	local now_table = get_now_table(now_game_time)
 	if raw_ticks > max_ticks then
 		last_tick[trader_id] = now_table
+		last_tick_ctime[trader_id] = now_game_time
 		carry_seconds[trader_id] = 0
 		trace("trader %s: %d ticks due, capped at %d", tostring(trader_id), raw_ticks, max_ticks)
 		return max_ticks
 	end
 	last_tick[trader_id] = now_table
+	last_tick_ctime[trader_id] = now_game_time
 	carry_seconds[trader_id] = elapsed_seconds - raw_ticks * tick_seconds
 	return raw_ticks
 end
@@ -349,11 +424,26 @@ end
 local function collect_depletable_stock(trader_object, trader_type)
 	local keep_chances = trader_customizer.get_keep_chances(trader_object, trader_type)
 	local stock_by_section = {}
+	local skipped_sections = {}
 	-- _ is the inventory owner passed by iterate_inventory (unused here)
 	trader_object:iterate_inventory(function(_, item)
 		local section = item:section()
+		local existing_entry = stock_by_section[section]
+		if existing_entry then
+			existing_entry.item_ids[#existing_entry.item_ids + 1] = item:id()
+			return
+		end
+		if skipped_sections[section] then
+			return
+		end
 		local group_key = trader_customizer.classify_section(item, section)
 		if group_key == QUEST_GROUP_KEY then
+			skipped_sections[section] = true
+			return
+		end
+		local keep_chance = keep_chances[section]
+		if keep_chance ~= nil and keep_chance >= IMMUNE_KEEP_CHANCE then
+			skipped_sections[section] = true
 			return
 		end
 		if not (group_key and DEPLETION_GROUP_SET[group_key]) then
@@ -364,16 +454,10 @@ local function collect_depletable_stock(trader_object, trader_type)
 				group_key = UNGROUPED_GROUP_KEY
 			end
 		end
-		local keep_chance = keep_chances[section]
-		if keep_chance ~= nil and keep_chance >= IMMUNE_KEEP_CHANCE then
-			return
-		end
-		local section_stock = stock_by_section[section]
-		if not section_stock then
-			section_stock = { group_key = group_key, item_ids = {} }
-			stock_by_section[section] = section_stock
-		end
-		section_stock.item_ids[#section_stock.item_ids + 1] = item:id()
+		stock_by_section[section] = {
+			group_key = group_key,
+			item_ids = { item:id() },
+		}
 	end, trader_object)
 	return stock_by_section
 end
@@ -389,36 +473,56 @@ local function deplete_trader_stock(trader_object, trader_type, ticks_due)
 	local trader_name = tostring(trader_object:character_name() or trader_object:section())
 	local stock_by_section = collect_depletable_stock(trader_object, trader_type)
 
-	local floor_by_section, rate_by_group = {}, {}
+	local minimum_copies = tonumber(settings.min_copies) or 0
+	local rate_multiplier = settings.rate_multiplier
+	if type(rate_multiplier) ~= "number" then
+		rate_multiplier = 0
+	end
+	local debug_enabled = settings.debug_mode
+
+	local rate_by_group = {}
+	local removed_ids = {}
+	local removed_by_section = debug_enabled and {} or nil
 	for section, section_stock in pairs(stock_by_section) do
-		local reserved_copies = tonumber(reserve_floor[section]) or 0
-		local minimum_copies = tonumber(settings.min_copies) or 0
-		floor_by_section[section] = math.max(reserved_copies, minimum_copies)
 		local group_key = section_stock.group_key
-		if rate_by_group[group_key] == nil then
+		local group_rate = rate_by_group[group_key]
+		if group_rate == nil then
 			local percent = group_rate_override[group_key]
 			if percent == nil then
-				percent = settings[group_key .. "_rate"]
+				local rate_key = RATE_KEY[group_key]
+				percent = rate_key and settings[rate_key] or settings[group_key .. "_rate"]
 			end
 			if type(percent) ~= "number" then
 				percent = 0
 			end
-			local rate_multiplier = settings.rate_multiplier
-			if type(rate_multiplier) ~= "number" then
-				rate_multiplier = 0
-			end
-			rate_by_group[group_key] = trader_customizer_utils.clamp01(percent / 100 * rate_multiplier / 100)
+			group_rate = trader_customizer_utils.clamp01(percent / 100 * rate_multiplier / 100)
+			rate_by_group[group_key] = group_rate
 		end
-	end
 
-	local removed_ids = {}
-	local removed_by_section = {}
-	for _ = 1, ticks_due do
-		for section, section_stock in pairs(stock_by_section) do
-			if #section_stock.item_ids > floor_by_section[section]
-				and math.random() < rate_by_group[section_stock.group_key] then
-				removed_ids[#removed_ids + 1] = table.remove(section_stock.item_ids)
-				removed_by_section[section] = (removed_by_section[section] or 0) + 1
+		local item_ids = section_stock.item_ids
+		local remaining_count = #item_ids
+		local reserved_copies = tonumber(reserve_floor[section]) or 0
+		local section_floor = math.max(reserved_copies, minimum_copies)
+		if group_rate > 0 and remaining_count > section_floor then
+			local removed_count = 0
+			for _ = 1, ticks_due do
+				if remaining_count <= section_floor then
+					break
+				end
+				if math.random() < group_rate then
+					removed_ids[#removed_ids + 1] = item_ids[remaining_count]
+					item_ids[remaining_count] = nil
+					remaining_count = remaining_count - 1
+					removed_count = removed_count + 1
+				end
+			end
+			if debug_enabled and removed_count > 0 then
+				removed_by_section[section] = {
+					removed_count = removed_count,
+					remaining_count = remaining_count,
+					section_floor = section_floor,
+					group_rate = group_rate,
+				}
 			end
 		end
 	end
@@ -433,17 +537,19 @@ local function deplete_trader_stock(trader_object, trader_type, ticks_due)
 		end
 	end
 
-	for section, removed_count in pairs(removed_by_section) do
-		trace(
-			"%s [%s]: %s -%d, %d left (floor %d, rate %.1f%%)",
-			trader_name,
-			tostring(trader_id),
-			section,
-			removed_count,
-			#stock_by_section[section].item_ids,
-			floor_by_section[section],
-			rate_by_group[stock_by_section[section].group_key] * 100
-		)
+	if debug_enabled then
+		for section, section_summary in pairs(removed_by_section) do
+			trace(
+				"%s [%s]: %s -%d, %d left (floor %d, rate %.1f%%)",
+				trader_name,
+				tostring(trader_id),
+				section,
+				section_summary.removed_count,
+				section_summary.remaining_count,
+				section_summary.section_floor,
+				section_summary.group_rate * 100
+			)
+		end
 	end
 	if released_count > 0 then
 		trader_customizer_utils.log_line(
@@ -475,11 +581,11 @@ local function is_trader_key_match(trader_section, trader_name)
 	return false
 end
 
---- Checks one known id for the poll. Returns the trader type when the trader should deplete now. Returns
---- should_unregister true when the id is reused by another object, or its key was removed from trader_keys.
---- An offline, dead or not-ready trader is skipped without unregistering. get_valid_trader is called through pcall.
+--- Checks one known id for the poll without calling get_valid_trader. Returns the live trader object when online,
+--- matching trader_keys, and alive. Returns should_unregister true when the id is reused by another object, or its
+--- key was removed from trader_keys. An offline or dead trader returns nil, false without unregistering.
 ---@param trader_id integer Known trader game object id
----@return integer|nil trader_type Trader type when the trader is valid and due for depletion, nil otherwise
+---@return game_object|nil trader_object Live trader object when online, matching, and alive; nil otherwise
 ---@return boolean should_unregister True when the id should be forgotten
 local function check_known_trader(trader_id)
 	local trader_object = level.object_by_id(trader_id)
@@ -497,24 +603,48 @@ local function check_known_trader(trader_id)
 	if not trader_object:alive() then
 		return nil, false
 	end
-	local lookup_succeeded, lookup_object_or_error, lookup_reason, lookup_trader_type =
-		pcall(trader_customizer.get_valid_trader, trader_id)
-	if not lookup_succeeded then
-		trader_customizer_utils.log_line("~ [TraderCustomizer] depletion: trader check failed for id %s: %s", tostring(trader_id), tostring(lookup_object_or_error))
-		return nil, false
-	end
-	if lookup_reason ~= nil then
-		return nil, false
-	end
-	return lookup_trader_type, false
+	return trader_object, false
 end
 
 -- ----------------------------------------------------------------------
 -- Poll
 -- ----------------------------------------------------------------------
 
---- Runs one poll: checks each known trader, forgets the ids that no longer match, then runs the depletion for each
---- valid one. Does nothing while depletion or the main mod is off, or while an inventory or trade window is open.
+--- Processes one known trader id during a poll: runs the cheap online/unregister check, skips validation when no tick
+--- is due, validates via get_valid_trader only when needed, then commits the clock advance and depletes stock.
+---@param trader_id integer Known trader game object id
+---@param now_game_time userdata CTime of the current game time
+---@param unregister_ids integer[] Accumulator for trader ids that should be forgotten after the poll loop
+---@return nil
+local function poll_one_trader(trader_id, now_game_time, unregister_ids)
+	local trader_object, should_unregister = check_known_trader(trader_id)
+	if should_unregister then
+		unregister_ids[#unregister_ids + 1] = trader_id
+		return
+	end
+	if not trader_object then
+		return
+	end
+	if not has_due_tick(trader_id, now_game_time) then
+		return
+	end
+	local lookup_succeeded, lookup_object_or_error, lookup_reason, lookup_trader_type =
+		pcall(trader_customizer.get_valid_trader, trader_id)
+	if not lookup_succeeded then
+		trader_customizer_utils.log_line("~ [TraderCustomizer] depletion: trader check failed for id %s: %s", tostring(trader_id), tostring(lookup_object_or_error))
+		return
+	end
+	if lookup_reason ~= nil or lookup_trader_type == nil then
+		return
+	end
+	local ticks_due = advance_clock(trader_id, now_game_time)
+	if ticks_due > 0 then
+		deplete_trader_stock(trader_object, lookup_trader_type, ticks_due)
+	end
+end
+
+--- Runs one poll: checks each known trader, runs depletion when due, then forgets ids that no longer match.
+--- Does nothing while depletion or the main mod is off, or while an inventory or trade window is open.
 ---@return nil
 local function poll_traders()
 	if not (settings.enable and settings.depletion_enable) then
@@ -523,41 +653,23 @@ local function poll_traders()
 	if inventory_window_open then
 		return
 	end
-	-- collect first, then change state and deplete: nothing is released while known_traders is being walked
-	local trader_entries = {}
+	local now_game_time = game.get_game_time()
+	cached_now_game_time = now_game_time
+	cached_now_table = nil
 	local unregister_ids = {}
 	for trader_id in pairs(known_traders) do
-		local check_succeeded, trader_type_or_nil, should_unregister = pcall(check_known_trader, trader_id)
-		if not check_succeeded then
-			trader_customizer_utils.log_line("! [TraderCustomizer] depletion: check failed for id %s: %s", tostring(trader_id), tostring(trader_type_or_nil))
-		elseif should_unregister then
-			unregister_ids[#unregister_ids + 1] = trader_id
-		elseif trader_type_or_nil then
-			local trader_entry = { trader_id = trader_id, trader_type = trader_type_or_nil }
-			trader_entries[#trader_entries + 1] = trader_entry
+		local call_succeeded, error_message = pcall(poll_one_trader, trader_id, now_game_time, unregister_ids)
+		if not call_succeeded then
+			trader_customizer_utils.log_line("! [TraderCustomizer] depletion: failed for id %s: %s", tostring(trader_id), tostring(error_message))
 		end
 	end
+	cached_now_game_time = nil
+	cached_now_table = nil
 	for _, unregister_id in ipairs(unregister_ids) do
 		known_traders[unregister_id] = nil
 		last_tick[unregister_id] = nil
+		last_tick_ctime[unregister_id] = nil
 		carry_seconds[unregister_id] = nil
-	end
-	local now_game_time = game.get_game_time()
-	for _, trader_entry in ipairs(trader_entries) do
-		local depletion_succeeded, error_message = pcall(function()
-			local trader_id = trader_entry.trader_id
-			local trader_object = level.object_by_id(trader_id)
-			if not (trader_object and trader_object:alive()) then
-				return
-			end
-			local ticks_due = advance_clock(trader_id, now_game_time)
-			if ticks_due > 0 then
-				deplete_trader_stock(trader_object, trader_entry.trader_type, ticks_due)
-			end
-		end)
-		if not depletion_succeeded then
-			trader_customizer_utils.log_line("! [TraderCustomizer] depletion: failed for id %s: %s", tostring(trader_entry.trader_id), tostring(error_message))
-		end
 	end
 end
 
@@ -602,8 +714,11 @@ local function on_trader_update(trader_update)
 		end
 		if restock_time then
 			last_tick[trader_id] = restock_time
+			last_tick_ctime[trader_id] = trader_customizer_utils.t2c(restock_time)
 		else
-			last_tick[trader_id] = trader_customizer_utils.c2t(game.get_game_time())
+			local now_game_time = game.get_game_time()
+			last_tick[trader_id] = trader_customizer_utils.c2t(now_game_time)
+			last_tick_ctime[trader_id] = now_game_time
 		end
 		carry_seconds[trader_id] = 0
 	end
@@ -679,6 +794,7 @@ end
 ---@return nil
 local function on_load_state(save_data)
 	local restored_last_tick = {}
+	local restored_last_tick_ctime = {}
 	local restored_carry_seconds = {}
 	local restored_known_traders = {}
 	local saved_state = save_data.trader_customizer_depletion
@@ -687,6 +803,7 @@ local function on_load_state(save_data)
 			local copied_time = trader_customizer_utils.copy_resupply_time(saved_time)
 			if type(trader_id) == "number" and copied_time then
 				restored_last_tick[trader_id] = copied_time
+				restored_last_tick_ctime[trader_id] = trader_customizer_utils.t2c(copied_time)
 			end
 		end
 	end
@@ -705,6 +822,7 @@ local function on_load_state(save_data)
 		end
 	end
 	last_tick = restored_last_tick
+	last_tick_ctime = restored_last_tick_ctime
 	carry_seconds = restored_carry_seconds
 	known_traders = restored_known_traders
 end

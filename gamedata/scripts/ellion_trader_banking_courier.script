@@ -109,6 +109,7 @@ local DESTINATION_ENTRY_TEXT_ID = "st_ellion_courier_destination_entry"
 local FEE_ETA_TEXT_ID = "st_ellion_courier_fee_eta"
 local DESTINATION_MIN_GOODWILL = -1000
 local SHIPMENT_OBJECT_WAIT_MS = 5000
+local RETRY_SYNC_INTERVAL_MS = 100
 local REFUSAL_MESSAGE_INTERVAL_MS = 1000
 local BOX_RAISE_METERS = 50
 local TRANSIT_BOX_SECTION = "ellion_transit_box"
@@ -226,6 +227,8 @@ courier_settings = {
 ---@field trader_id string|nil origin bank trader id while the pane is shown
 ---@field original_bag_rect EllionTraderBankingRect|nil rectangle of the bank container before its first shrink
 ---@field pending_refresh_until_ms number|nil time_global value until which the shipment cells are retried
+---@field next_retry_ms number|nil time_global value before which pending shipment cell sync retries wait
+---@field pending_move_refresh boolean true while a deferred shipment move refresh is pending
 
 ---Destination of a shipment that passed is_valid_destination. Used to sort the destinations. Holds plain values only.
 ---@class EllionTraderBankingDestination
@@ -1056,12 +1059,15 @@ local function try_sync_shipment_cells(inventory_window, full_rebuild)
 	end
 	if sync_shipment_cells(inventory_window, full_rebuild) then
 		shipment_pane.pending_refresh_until_ms = nil
+		shipment_pane.next_retry_ms = nil
 	elseif shipment_pane.shipment_on == true and shipment_pane.pending_refresh_until_ms == nil then
-		shipment_pane.pending_refresh_until_ms = time_global() + SHIPMENT_OBJECT_WAIT_MS
+		local now_ms = time_global()
+		shipment_pane.pending_refresh_until_ms = now_ms + SHIPMENT_OBJECT_WAIT_MS
+		shipment_pane.next_retry_ms = now_ms + RETRY_SYNC_INTERVAL_MS
 	end
 end
 
----Retries the shipment cells while the box object is not loaded, for SHIPMENT_OBJECT_WAIT_MS at most. Runs under pcall through finish_update.
+---Retries the shipment cells while the box object is not loaded, for SHIPMENT_OBJECT_WAIT_MS at most and throttled to RETRY_SYNC_INTERVAL_MS. Runs under pcall through finish_update.
 ---@param inventory_window table the UIInventory window
 ---@return nil
 local function retry_pending_shipment_sync(inventory_window)
@@ -1071,32 +1077,56 @@ local function retry_pending_shipment_sync(inventory_window)
 	end
 	if not get_active_shipment_trader_id(inventory_window) then
 		shipment_pane.pending_refresh_until_ms = nil
+		shipment_pane.next_retry_ms = nil
 		return
 	end
-	if time_global() > shipment_pane.pending_refresh_until_ms then
+	local now_ms = time_global()
+	if now_ms > shipment_pane.pending_refresh_until_ms then
 		shipment_pane.pending_refresh_until_ms = nil
+		shipment_pane.next_retry_ms = nil
 		log_line("~", "shipment box has no game object yet, its items show at the next refresh")
 		return
 	end
+	if shipment_pane.next_retry_ms ~= nil and now_ms < shipment_pane.next_retry_ms then
+		return
+	end
+	shipment_pane.next_retry_ms = now_ms + RETRY_SYNC_INTERVAL_MS
 	try_sync_shipment_cells(inventory_window, true)
 end
 
----Runs one item of a shipment move: transfers it along its steps, then updates the weights and the shipment cells. Runs under pcall through the Action_Move wrapper.
+---Refreshes the inventory items, weights and shipment cells after shipment item moves, and clears any pending deferred refresh flag.
+---@param inventory_window table the UIInventory window
+---@return nil
+local function flush_shipment_move_refresh(inventory_window)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if shipment_pane then
+		shipment_pane.pending_move_refresh = false
+	end
+	inventory_window:On_Item_Update()
+	inventory_window:UpdateWeight()
+	try_sync_shipment_cells(inventory_window, false)
+end
+
+---Runs one item of a shipment move: transfers it along its steps, then updates the weights and the shipment cells immediately or marks a pending refresh for coalescing. Runs under pcall through the Action_Move wrapper.
 ---@param inventory_window table the UIInventory window
 ---@param item_id integer id of the item to move
 ---@param from_bag string bag the item leaves
 ---@param to_bag string bag the item goes to
+---@param defer_refresh boolean|nil true to defer the UI refresh until the last item or finish_update
 ---@return nil
-local function run_shipment_item_move(inventory_window, item_id, from_bag, to_bag)
+local function run_shipment_item_move(inventory_window, item_id, from_bag, to_bag, defer_refresh)
 	local trader_id = get_active_shipment_trader_id(inventory_window)
 	if not trader_id then
 		log_line("~", "shipment move of item %s ignored, the shipment pane is not active", tostring(item_id))
 		return
 	end
 	transfer_item_along_hops(inventory_window, item_id, from_bag, to_bag, trader_id)
-	inventory_window:On_Item_Update()
-	inventory_window:UpdateWeight()
-	try_sync_shipment_cells(inventory_window, false)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if defer_refresh and shipment_pane then
+		shipment_pane.pending_move_refresh = true
+		return
+	end
+	flush_shipment_move_refresh(inventory_window)
 end
 
 ---Shows the shipment pane above the bank container of the npc pane, from top to bottom: the header row with the destination dropdown and the Send button, the info row with the weight and fee labels, the shipment container, a separator line, and the bank container, which is shrunk to the rest. The dropdown keeps its XML width and height, because the engine sizes the combo from the XML at init. The script only moves it to the left and top of the header row. The Send button is courier_settings.button_width wide and right-aligned at the right edge of the header row, narrowed when the space left by the dropdown's actual width and SHIPMENT_GAP_PX is smaller. When is_pane_on is false, restores the bank container to its original rectangle and hides every pane control. The original rectangle is read once, before the first shrink. Runs under pcall through the callers.
@@ -1165,14 +1195,22 @@ end
 
 ---Sets the weight label of the shipment to "Shipment: x.x / cap kg". The text is built with string.format inside pcall, and each failure is logged.
 ---@param inventory_window table the UIInventory window
+---@param precomputed_trader_id string|nil origin bank trader id when already resolved by the caller
+---@param precomputed_weight_kg number|nil total shipment weight in kg when already summed by the caller
 ---@return nil
-local function update_shipment_label(inventory_window)
+local function update_shipment_label(inventory_window, precomputed_trader_id, precomputed_weight_kg)
 	local shipment_pane = inventory_window.ellion_courier_shipment_pane
-	local trader_id = get_active_shipment_trader_id(inventory_window)
+	local trader_id = precomputed_trader_id
+	if trader_id == nil then
+		trader_id = get_active_shipment_trader_id(inventory_window)
+	end
 	if not shipment_pane or not trader_id then
 		return
 	end
-	local stored_weight_kg = sum_box_weight(get_shipment_box_object(trader_id))
+	local stored_weight_kg = precomputed_weight_kg
+	if stored_weight_kg == nil then
+		stored_weight_kg = sum_box_weight(get_shipment_box_object(trader_id))
+	end
 	local capacity_kg = get_shipment_capacity_kg(trader_id)
 	local format_ok, label_text_or_error = pcall(string.format, game.translate_string(SHIPMENT_WEIGHT_TEXT_ID), string.format("%.1f", stored_weight_kg), tostring(capacity_kg))
 	if not format_ok then
@@ -1454,10 +1492,15 @@ end
 
 ---Returns the fee, transit time and weight of the selected destination at the current shipment weight. Returns nil, and so fails closed, when there is no active shipment, no selected destination, the destination is no longer valid, or the shipment box object is not loaded.
 ---@param inventory_window table the UIInventory window
+---@param precomputed_trader_id string|nil origin bank trader id when already resolved by the caller
+---@param precomputed_weight_kg number|nil total shipment weight in kg when already summed from a loaded box object
 ---@return EllionTraderBankingShipmentQuote|nil quote the quote of the selected destination, nil when there is none
-local function get_selected_shipment_quote(inventory_window)
+local function get_selected_shipment_quote(inventory_window, precomputed_trader_id, precomputed_weight_kg)
 	local shipment_pane = inventory_window.ellion_courier_shipment_pane
-	local origin_trader_id = get_active_shipment_trader_id(inventory_window)
+	local origin_trader_id = precomputed_trader_id
+	if origin_trader_id == nil then
+		origin_trader_id = get_active_shipment_trader_id(inventory_window)
+	end
 	if not shipment_pane or not origin_trader_id or shipment_pane.selected_destination_id == nil then
 		return nil
 	end
@@ -1465,15 +1508,18 @@ local function get_selected_shipment_quote(inventory_window)
 	if not is_valid_destination(origin_trader_id, destination_trader_id) then
 		return nil
 	end
-	local box_object = get_shipment_box_object(origin_trader_id)
-	if not box_object then
-		return nil
-	end
 	local level_distance = get_known_level_distance(origin_trader_id, destination_trader_id)
 	if level_distance == nil then
 		return nil
 	end
-	local weight_kg = sum_box_weight(box_object)
+	local weight_kg = precomputed_weight_kg
+	if weight_kg == nil then
+		local box_object = get_shipment_box_object(origin_trader_id)
+		if not box_object then
+			return nil
+		end
+		weight_kg = sum_box_weight(box_object)
+	end
 	return {
 		fee_ru = compute_shipment_fee_ru(weight_kg, level_distance),
 		transit_hours = compute_transit_hours(level_distance),
@@ -1883,13 +1929,18 @@ end
 
 ---Sets the fee label of the shipment pane to "Fee: N RU, N h" for the selected destination at the current weight. The label is empty when there is no quote. Runs under run_guarded through update_shipment_info.
 ---@param inventory_window table the UIInventory window
+---@param precomputed_quote EllionTraderBankingShipmentQuote|nil shipment quote when already computed by the caller
+---@param has_precomputed_quote boolean|nil true when precomputed_quote was already resolved
 ---@return nil
-local function update_fee_label(inventory_window)
+local function update_fee_label(inventory_window, precomputed_quote, has_precomputed_quote)
 	local shipment_pane = inventory_window.ellion_courier_shipment_pane
 	if not shipment_pane or not shipment_pane.fee_label then
 		return
 	end
-	local quote = get_selected_shipment_quote(inventory_window)
+	local quote = precomputed_quote
+	if not has_precomputed_quote then
+		quote = get_selected_shipment_quote(inventory_window)
+	end
 	local fee_text = ""
 	if quote ~= nil then
 		local format_ok, fee_text_or_error = pcall(string.format, game.translate_string(FEE_ETA_TEXT_ID), tostring(quote.fee_ru), tostring(quote.transit_hours))
@@ -1904,18 +1955,27 @@ end
 
 ---Enables the Send button only when the shipment has a weight above 0 kg, the selected destination is still valid, the shipment box object is loaded, the actor has the money for the fee and no shipment from this origin is underway. Runs under run_guarded through update_shipment_info.
 ---@param inventory_window table the UIInventory window
+---@param precomputed_trader_id string|nil origin bank trader id when already resolved by the caller
+---@param precomputed_quote EllionTraderBankingShipmentQuote|nil shipment quote when already computed by the caller
+---@param has_precomputed_quote boolean|nil true when precomputed_quote was already resolved
 ---@return nil
-local function update_send_state(inventory_window)
+local function update_send_state(inventory_window, precomputed_trader_id, precomputed_quote, has_precomputed_quote)
 	local shipment_pane = inventory_window.ellion_courier_shipment_pane
 	if not shipment_pane or not shipment_pane.send_button then
 		return
 	end
-	local quote = get_selected_shipment_quote(inventory_window)
+	local origin_trader_id = precomputed_trader_id
+	if origin_trader_id == nil then
+		origin_trader_id = get_active_shipment_trader_id(inventory_window)
+	end
+	local quote = precomputed_quote
+	if not has_precomputed_quote then
+		quote = get_selected_shipment_quote(inventory_window, origin_trader_id)
+	end
 	local actor_money = 0
 	if db.actor then
 		actor_money = db.actor:money()
 	end
-	local origin_trader_id = get_active_shipment_trader_id(inventory_window)
 	local is_underway = origin_trader_id ~= nil and has_shipment_underway(origin_trader_id)
 	local can_send = quote ~= nil and quote.weight_kg > 0 and actor_money >= quote.fee_ru and not is_underway
 	local enable_ok, enable_error = pcall(shipment_pane.send_button.Enable, shipment_pane.send_button, can_send)
@@ -1926,10 +1986,27 @@ end
 
 ---Updates the fee label and the Send state of the shipment pane. Called wherever the weight label is updated and when the destination changes. Each part runs under run_guarded, so one failure does not stop the other.
 ---@param inventory_window table the UIInventory window
+---@param precomputed_trader_id string|nil origin bank trader id when already resolved by the caller
+---@param precomputed_quote EllionTraderBankingShipmentQuote|nil shipment quote when already computed by the caller
+---@param has_precomputed_quote boolean|nil true when precomputed_quote was already resolved
 ---@return nil
-local function update_shipment_info(inventory_window)
-	run_guarded("shipment fee label update", update_fee_label, inventory_window)
-	run_guarded("shipment send state update", update_send_state, inventory_window)
+local function update_shipment_info(inventory_window, precomputed_trader_id, precomputed_quote, has_precomputed_quote)
+	local origin_trader_id = precomputed_trader_id
+	if origin_trader_id == nil then
+		origin_trader_id = get_active_shipment_trader_id(inventory_window)
+	end
+	local quote = precomputed_quote
+	if not has_precomputed_quote then
+		local quote_ok, quote_or_error = pcall(get_selected_shipment_quote, inventory_window, origin_trader_id)
+		if quote_ok then
+			quote = quote_or_error
+		else
+			log_line("!", "shipment quote failed: %s", tostring(quote_or_error))
+			quote = nil
+		end
+	end
+	run_guarded("shipment fee label update", update_fee_label, inventory_window, quote, true)
+	run_guarded("shipment send state update", update_send_state, inventory_window, origin_trader_id, quote, true)
 end
 
 ---Rebuilds the destination dropdown of the shipment pane from the valid destinations of the active origin bank. The previously selected destination is kept when it is still valid, else the first one is selected. With no destination the dropdown shows the no-bank text and is disabled. Runs under run_guarded through toggle_shipment_pane.
@@ -2082,6 +2159,8 @@ local function create_shipment_pane(inventory_window)
 		trader_id = nil,
 		original_bag_rect = nil,
 		pending_refresh_until_ms = nil,
+		next_retry_ms = nil,
+		pending_move_refresh = false,
 	}
 end
 
@@ -2095,7 +2174,7 @@ local function ensure_shipment_pane(inventory_window)
 	return inventory_window.ellion_courier_shipment_pane
 end
 
----Hides the shipment pane of a loot window and restores the bank container. Runs under pcall through finish_reset and finish_close.
+---Hides the shipment pane of a loot window and restores the bank container when the pane was open. Runs under pcall through finish_reset and finish_close.
 ---@param inventory_window table the UIInventory window
 ---@return nil
 local function close_shipment_pane(inventory_window)
@@ -2103,9 +2182,16 @@ local function close_shipment_pane(inventory_window)
 	if not shipment_pane then
 		return
 	end
+	local was_shipment_on = shipment_pane.shipment_on == true
 	shipment_pane.shipment_on = false
 	shipment_pane.trader_id = nil
 	shipment_pane.pending_refresh_until_ms = nil
+	shipment_pane.next_retry_ms = nil
+	shipment_pane.pending_move_refresh = false
+	inventory_window.ellion_courier_move_plan = nil
+	if not was_shipment_on then
+		return
+	end
 	apply_pane_layout(inventory_window, false)
 end
 
@@ -2370,12 +2456,19 @@ local function finish_close(inventory_window, ...)
 	return ...
 end
 
----Retries the shipment cells under pcall while their box object is not loaded, and passes the original Update return values through.
+---Flushes any deferred shipment move refresh and retries the shipment cells under pcall while their box object is not loaded, and passes the original Update return values through.
 ---@param inventory_window table the UIInventory window whose Update ran
 ---@param ... any return values of the original Update
 ---@return any ... the return values of the original Update
 local function finish_update(inventory_window, ...)
 	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if shipment_pane and shipment_pane.pending_move_refresh == true then
+		inventory_window.ellion_courier_move_plan = nil
+		local refresh_ok, refresh_error = pcall(flush_shipment_move_refresh, inventory_window)
+		if not refresh_ok then
+			log_line("!", "shipment move refresh failed: %s", tostring(refresh_error))
+		end
+	end
 	if shipment_pane and shipment_pane.pending_refresh_until_ms ~= nil then
 		local retry_ok, retry_error = pcall(retry_pending_shipment_sync, inventory_window)
 		if not retry_ok then
@@ -2385,26 +2478,51 @@ local function finish_update(inventory_window, ...)
 	return ...
 end
 
----Sets the shipment weight label under pcall and passes the original UpdateWeight return values through.
+---Resolves the shipment box weight and quote once and updates the shipment weight label, fee label and Send state. Runs under pcall through finish_update_weight_shipment.
+---@param inventory_window table the UIInventory window whose weights were updated
+---@return nil
+local function update_shipment_weight_ui(inventory_window)
+	local trader_id = get_active_shipment_trader_id(inventory_window)
+	if not trader_id then
+		return
+	end
+	local box_object = get_shipment_box_object(trader_id)
+	local stored_weight_kg = sum_box_weight(box_object)
+	local quote = nil
+	if box_object ~= nil then
+		quote = get_selected_shipment_quote(inventory_window, trader_id, stored_weight_kg)
+	end
+	local label_ok, label_error = pcall(update_shipment_label, inventory_window, trader_id, stored_weight_kg)
+	if not label_ok then
+		log_line("!", "shipment weight label failed: %s", tostring(label_error))
+	end
+	run_guarded("shipment info update", update_shipment_info, inventory_window, trader_id, quote, true)
+end
+
+---Sets the shipment weight label under pcall when the shipment pane is active and passes the original UpdateWeight return values through.
 ---@param inventory_window table the UIInventory window whose weights were updated
 ---@param ... any return values of the original UpdateWeight
 ---@return any ... the return values of the original UpdateWeight
 local function finish_update_weight_shipment(inventory_window, ...)
-	local label_ok, label_error = pcall(update_shipment_label, inventory_window)
-	if not label_ok then
-		log_line("!", "shipment weight label failed: %s", tostring(label_error))
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if not shipment_pane or shipment_pane.shipment_on ~= true then
+		return ...
 	end
-	run_guarded("shipment info update", update_shipment_info, inventory_window)
+	local update_ok, update_error = pcall(update_shipment_weight_ui, inventory_window)
+	if not update_ok then
+		log_line("!", "shipment weight update failed: %s", tostring(update_error))
+	end
 	return ...
 end
 
----Rebuilds the shipment cells under pcall after a full loot reset, and passes the original return values through.
+---Rebuilds the shipment cells under pcall after a full loot reset when the shipment pane is active, and passes the original return values through.
 ---@param inventory_window table the UIInventory window whose loot inventories were reset
 ---@param is_full_rebuild boolean true when the reset was not reset_only
 ---@param ... any return values of the original LMode_ResetInventories
 ---@return any ... the return values of the original LMode_ResetInventories
 local function finish_loot_reset(inventory_window, is_full_rebuild, ...)
-	if is_full_rebuild then
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if is_full_rebuild and shipment_pane and shipment_pane.shipment_on == true then
 		local sync_ok, sync_error = pcall(try_sync_shipment_cells, inventory_window, true)
 		if not sync_ok then
 			log_line("!", "shipment cells reset failed: %s", tostring(sync_error))
@@ -2413,14 +2531,17 @@ local function finish_loot_reset(inventory_window, is_full_rebuild, ...)
 	return ...
 end
 
----Refreshes the shipment cells under pcall, and passes the original return values through.
+---Refreshes the shipment cells under pcall when the shipment pane is active, and passes the original return values through.
 ---@param inventory_window table the UIInventory window whose loot inventories were refreshed
 ---@param ... any return values of the original LMode_RefreshInventories
 ---@return any ... the return values of the original LMode_RefreshInventories
 local function finish_loot_refresh(inventory_window, ...)
-	local sync_ok, sync_error = pcall(try_sync_shipment_cells, inventory_window, false)
-	if not sync_ok then
-		log_line("!", "shipment cells refresh failed: %s", tostring(sync_error))
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if shipment_pane and shipment_pane.shipment_on == true then
+		local sync_ok, sync_error = pcall(try_sync_shipment_cells, inventory_window, false)
+		if not sync_ok then
+			log_line("!", "shipment cells refresh failed: %s", tostring(sync_error))
+		end
 	end
 	return ...
 end
@@ -2520,6 +2641,10 @@ local function install_inventory_hook()
 		---@return any ... the return value of the original Cond_Move, or false when a shipment rule refuses the move
 		function ui_inventory.UIInventory:Cond_Move(obj, bag, temp, bag_to)
 			self.ellion_courier_move_plan = nil
+			local shipment_pane = self.ellion_courier_shipment_pane
+			if not shipment_pane or shipment_pane.shipment_on ~= true then
+				return original_cond_move(self, obj, bag, temp, bag_to)
+			end
 			local route_ok, route_or_error = pcall(build_shipment_move, self, obj, bag, bag_to)
 			if not route_ok then
 				log_line("!", "shipment route failed, the move is refused: %s", tostring(route_or_error))
@@ -2560,14 +2685,19 @@ local function install_inventory_hook()
 			local move_plan = self.ellion_courier_move_plan
 			local is_planned_move = item_id ~= nil and move_plan ~= nil and move_plan.from_bag == bag and move_plan.item_ids[item_id] == true
 			if is_planned_move then
-				local move_ok, move_error = pcall(run_shipment_item_move, self, item_id, move_plan.from_bag, move_plan.to_bag)
+				move_plan.item_ids[item_id] = nil
+				local has_more_items = next(move_plan.item_ids) ~= nil
+				if not has_more_items then
+					self.ellion_courier_move_plan = nil
+				end
+				local move_ok, move_error = pcall(run_shipment_item_move, self, item_id, move_plan.from_bag, move_plan.to_bag, has_more_items)
 				if not move_ok then
 					log_line("!", "shipment move failed: %s", tostring(move_error))
 				end
 				return
 			end
 			if item_id ~= nil and bag == SHIPMENT_BAG_ID then
-				local move_ok, move_error = pcall(run_shipment_item_move, self, item_id, bag, "actor_bag")
+				local move_ok, move_error = pcall(run_shipment_item_move, self, item_id, bag, "actor_bag", false)
 				if not move_ok then
 					log_line("!", "shipment move out failed: %s", tostring(move_error))
 				end

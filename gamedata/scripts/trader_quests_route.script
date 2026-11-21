@@ -226,10 +226,10 @@ local function handle_shipment_roll_missed(roll_context)
 	if quest_state.route_record ~= nil then
 		return
 	end
-	if trader_quests.is_cooldown_active() then
+	if math.random() * 100 >= (tonumber(trader_quests.get_setting("route_chance")) or 0) then
 		return
 	end
-	if math.random() * 100 >= (tonumber(trader_quests.get_setting("route_chance")) or 0) then
+	if trader_quests.is_cooldown_active() then
 		return
 	end
 	if not trader_quests.is_task_free(ROUTE_TASK_ID) then
