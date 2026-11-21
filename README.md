@@ -680,6 +680,12 @@ Each faction has a courier offer, sent as a PDA message from the faction's start
 - Delivery: once you are on the destination's level and no menu is open, the items move into your stash box there. The transit box is then removed.
 - Return: if the destination trader is dead, or the destination is no longer valid, at arrival, the shipment goes back to the origin stash. The origin trader sends a PDA that names the destination, with the dead or hostile wording. The return takes another full transit time. When the shipment is back, the origin trader sends "Your shipment is back in your stash." Its items are delivered to the origin stash once you are on the origin's level and no menu is open. A PDA from a dead trader is not sent.
 - There is no cancel after Send. Items in transit are not lost and are never robbed, because the transit box is protected from stash depletion.
+- MCM options, on the Stashes > Courier shipments page. Without MCM, the defaults apply.
+  - Base shipping fee (RU) (1500): flat fee in RU charged for every courier shipment, from 0 to 10000 in steps of 100.
+  - Fee per kg (RU) (300): extra fee in RU for each kg of the shipment, rounded up, from 0 to 2000 in steps of 50.
+  - Fee per level (RU) (1500): extra fee in RU for each level of distance between the origin and destination traders, from 0 to 10000 in steps of 100.
+  - Base transit time (hours) (6): base transit time in in-game hours for every courier shipment, from 0 to 48 in steps of 1.
+  - Transit time per level (hours) (4): extra transit time in in-game hours for each level of distance between the origin and destination traders, from 0 to 24 in steps of 1.
 
 ### Crafting from a trader stash
 

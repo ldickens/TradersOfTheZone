@@ -22,6 +22,14 @@ op = {
 			{ id = "craft_enabled", type = "check", val = 1, def = true },
 			{ id = "craft_range", type = "track", val = 2, min = 5, max = 100, step = 5, def = 30 },
 		}},
+		{ id = "courier", sh = true, gr = {
+			{ id = "banner", type = "slide", text = "ui_mcm_ellion_trader_banking_title", size = {512, 50}, spacing = 20 },
+			{ id = "fee_base_ru", type = "track", val = 2, min = 0, max = 10000, step = 100, def = 1500 },
+			{ id = "fee_per_kg_ru", type = "track", val = 2, min = 0, max = 2000, step = 50, def = 300 },
+			{ id = "fee_per_level_ru", type = "track", val = 2, min = 0, max = 10000, step = 100, def = 1500 },
+			{ id = "transit_base_hours", type = "track", val = 2, min = 0, max = 48, step = 1, def = 6 },
+			{ id = "transit_per_level_hours", type = "track", val = 2, min = 0, max = 24, step = 1, def = 4 },
+		}},
 	}
 }
 

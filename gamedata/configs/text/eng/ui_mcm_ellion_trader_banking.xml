@@ -11,6 +11,9 @@
 	<string id="ui_mcm_menu_crafting">
 		<text>Stash crafting</text>
 	</string>
+	<string id="ui_mcm_menu_courier">
+		<text>Courier shipments</text>
+	</string>
 	<string id="ui_mcm_ellion_trader_banking_title">
 		<text>Trader Stashes</text>
 	</string>
@@ -90,6 +93,41 @@
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_depletion_debug_logging_desc">
 		<text>Prints a trace line for every stash roll. Theft lines are always printed.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_fee_base_ru">
+		<text>Base shipping fee (RU)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_fee_base_ru_desc">
+		<text>Flat fee in RU charged for every courier shipment. Default 1500.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_fee_per_kg_ru">
+		<text>Fee per kg (RU)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_fee_per_kg_ru_desc">
+		<text>Extra fee in RU for each kg of the shipment, rounded up. Default 300.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_fee_per_level_ru">
+		<text>Fee per level (RU)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_fee_per_level_ru_desc">
+		<text>Extra fee in RU for each level of distance between the origin and destination traders. Default 1500.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_transit_base_hours">
+		<text>Base transit time (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_transit_base_hours_desc">
+		<text>Base transit time in in-game hours for every courier shipment. Default 6.</text>
+	</string>
+
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_transit_per_level_hours">
+		<text>Transit time per level (hours)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_ellion_trader_banking_courier_transit_per_level_hours_desc">
+		<text>Extra transit time in in-game hours for each level of distance between the origin and destination traders. Default 4.</text>
 	</string>
 
 </string_table>

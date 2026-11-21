@@ -86,6 +86,9 @@ local COURIER_CONFIG = {
 	BOX_RAISE_METERS = 50,
 	TRANSIT_BOX_SECTION = "ellion_transit_box",
 	UNDERWAY_SHIPMENT_STATUSES = { loading = true, in_transit = true, returning = true },
+	MCM_PATH_PREFIX = "traders_of_the_zone/ellion_trader_banking/",
+	COURIER_MCM_PAGE_ID = "courier",
+	COURIER_MCM_SETTING_IDS = { "fee_base_ru", "fee_per_kg_ru", "fee_per_level_ru", "transit_base_hours", "transit_per_level_hours" },
 }
 local COURIER_TEXT_IDS = {
 	FALLBACK_SENDER_NAME_ID = "st_ellion_courier_fallback_sender",
@@ -351,6 +354,75 @@ local function run_guarded(body_name, body_function, ...)
 	local body_ok, body_error = pcall(body_function, ...)
 	if not body_ok then
 		log_line("!", "%s failed: %s", body_name, tostring(body_error))
+	end
+end
+
+---Finds the option list of a page in the MCM page list.
+---@param option_groups table[] MCM "gr" list of the menu
+---@param page_id string id of the page
+---@return table[]|nil page_options "gr" list of the page, nil when the page is not found
+local function find_page_options(option_groups, page_id)
+	for _, page in ipairs(option_groups) do
+		if page.id == page_id and page.gr then
+			return page.gr
+		end
+	end
+	return nil
+end
+
+---Finds the default of an option in an MCM group list, walking nested groups too.
+---@param option_groups table[] MCM "gr" list
+---@param option_id string id of the option
+---@return any default_value default of the option, nil when it is not found
+local function find_option_default(option_groups, option_id)
+	for _, option in ipairs(option_groups) do
+		if option.id == option_id and option.def ~= nil then
+			return option.def
+		end
+		if option.gr then
+			local nested_default = find_option_default(option.gr, option_id)
+			if nested_default ~= nil then
+				return nested_default
+			end
+		end
+	end
+	return nil
+end
+
+---Builds the courier MCM settings from ellion_trader_banking_mcm.op.gr defaults, overridden by the current MCM values when MCM is present.
+---@return table<string, any> loaded_settings courier MCM settings keyed by setting id
+local function load_mcm_settings()
+	local loaded_settings = {}
+	local mcm_module = ellion_trader_banking_mcm
+	local option_groups = mcm_module and mcm_module.op and mcm_module.op.gr
+	local page_options = option_groups and find_page_options(option_groups, COURIER_CONFIG.COURIER_MCM_PAGE_ID)
+	for _, setting_id in ipairs(COURIER_CONFIG.COURIER_MCM_SETTING_IDS) do
+		if page_options then
+			loaded_settings[setting_id] = find_option_default(page_options, setting_id)
+		end
+		if ui_mcm then
+			local read_ok, option_value = pcall(ui_mcm.get, COURIER_CONFIG.MCM_PATH_PREFIX .. COURIER_CONFIG.COURIER_MCM_PAGE_ID .. "/" .. setting_id)
+			if read_ok and option_value ~= nil then
+				loaded_settings[setting_id] = option_value
+			end
+		end
+	end
+	return loaded_settings
+end
+
+---Reloads the courier MCM settings into courier_settings without resetting other courier_settings fields. A failure keeps the previous values.
+---@return nil
+local function reload_mcm_settings()
+	local load_ok, settings_or_error = pcall(load_mcm_settings)
+	if not load_ok then
+		log_line("!", "courier settings could not be read: %s", tostring(settings_or_error))
+		return
+	end
+	for _, setting_id in ipairs(COURIER_CONFIG.COURIER_MCM_SETTING_IDS) do
+		local setting_value = settings_or_error[setting_id]
+		if setting_value ~= nil then
+			courier_settings[setting_id] = setting_value
+		end
 	end
 end
 
@@ -2783,10 +2855,17 @@ local function restore_shipment_boxes()
 	end
 end
 
----Engine callback actor_on_first_update. Restores the saved shipment boxes online.
+---Engine callback actor_on_first_update. Restores the saved shipment boxes online and loads the courier MCM settings.
 ---@return nil
 local function on_actor_first_update()
 	run_guarded("actor_on_first_update", restore_shipment_boxes)
+	run_guarded("actor_on_first_update_mcm", reload_mcm_settings)
+end
+
+---Engine callback on_option_change. Reloads the courier MCM settings after an MCM change.
+---@return nil
+local function on_option_change()
+	run_guarded("on_option_change", reload_mcm_settings)
 end
 
 ---Returns the weight of the unsent shipment of a bank trader in kg: the weight of its shipment box only, so transit boxes of shipments already sent do not count. Returns 0 when the trader has no shipment box. When the box object is not loaded, returns 0 and traces it only in debug mode. Runs under pcall through the reserved weight hook.
@@ -2838,7 +2917,7 @@ local function protect_shipment_section_from_depletion()
 	ellion_trader_banking_depletion.protected_stash_sections[COURIER_CONFIG.TRANSIT_BOX_SECTION] = true
 end
 
----Engine entry point. Registers the engine callbacks once, protects the shipment box section from depletion, wraps the inventory hooks once and wraps the bank reserved weight hook once. The settings are not reset here, so monkey-patches in on_game_start survive.
+---Engine entry point. Registers the engine callbacks once, protects the shipment box section from depletion, wraps the inventory hooks once and wraps the bank reserved weight hook once. The settings are not reset here, so monkey-patches in on_game_start survive; MCM fee and transit settings reload on actor_on_first_update and on_option_change.
 ---@return nil
 function on_game_start()
 	if not callbacks_installed then
@@ -2846,6 +2925,7 @@ function on_game_start()
 		RegisterScriptCallback("load_state", on_load_state)
 		RegisterScriptCallback("actor_on_update", on_actor_update)
 		RegisterScriptCallback("actor_on_first_update", on_actor_first_update)
+		RegisterScriptCallback("on_option_change", on_option_change)
 		callbacks_installed = true
 	end
 	local protect_ok, protect_error = pcall(protect_shipment_section_from_depletion)
