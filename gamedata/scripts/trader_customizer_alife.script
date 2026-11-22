@@ -427,7 +427,12 @@ local function on_poll_timer()
 					end
 					local last_restock_ctime = trader_customizer_utils.t2c(last_restock_time)
 					local elapsed_seconds = last_restock_ctime and game.get_game_time():diffSec(last_restock_ctime) or 0
-					if elapsed_seconds >= window_seconds then
+					local offline_restock_pending = false
+					if shorter_restocks_module and type(shorter_restocks_module.has_pending_offline_restock) == "function" then
+						local pending_call_succeeded, has_pending = pcall(shorter_restocks_module.has_pending_offline_restock, trader_id)
+						offline_restock_pending = pending_call_succeeded and has_pending == true
+					end
+					if elapsed_seconds >= window_seconds or offline_restock_pending then
 						contact.restock_notified_for = copy_plain_table(last_restock_time)
 						contact.due_restock_announced = true
 						trace("trader %s: restock due (%.0f s since the last restock)", tostring(trader_id), elapsed_seconds)

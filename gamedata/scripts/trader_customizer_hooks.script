@@ -518,6 +518,55 @@ local function install_pre_trade_hook()
 		if deferred_trade_open[trader_id] then
 			return
 		end
+		local shorter_restocks_module = trader_customizer_utils.get_shorter_restocks()
+		if shorter_restocks_module and type(shorter_restocks_module.materialize_pending_restock) == "function" then
+			local materialize_succeeded, materialized = pcall(shorter_restocks_module.materialize_pending_restock, trader_id)
+			if not materialize_succeeded then
+				trader_customizer_utils.log_line(
+					"! [TraderCustomizer] pre-trade materialize failed for id %s: %s",
+					tostring(trader_id),
+					tostring(materialized)
+				)
+			elseif materialized == true then
+				deferred_trade_open[trader_id] = true
+				local open_event_id = "trader_customizer" .. trader_id .. "_open"
+				--- Runs the pre-trade trim after an offline restock materializes, then opens trade.
+				---@return boolean finished Always true
+				local function reopen_trade_after_materialize()
+					deferred_trade_open[trader_id] = nil
+					local reopened_trader = level.object_by_id(trader_id)
+					if not (reopened_trader and reopened_trader:alive() and db.actor and db.actor:alive()) then
+						return true
+					end
+					local trim_succeeded, should_defer_after_trim = pcall(try_trim_before_trade, trader_id)
+					if not trim_succeeded then
+						trader_customizer_utils.log_line("! [TraderCustomizer] pre-trade hook failed: %s", tostring(should_defer_after_trim))
+						original_start("trade", reopened_trader)
+						return true
+					end
+					if should_defer_after_trim then
+						deferred_trade_open[trader_id] = true
+						local trim_open_event_id = "trader_customizer" .. trader_id .. "_open_trim"
+						--- Opens trade one tick after the post-materialize trim releases items.
+						---@return boolean finished Always true
+						local function reopen_trade_after_trim()
+							deferred_trade_open[trader_id] = nil
+							local final_trader = level.object_by_id(trader_id)
+							if final_trader and final_trader:alive() and db.actor and db.actor:alive() then
+								original_start("trade", final_trader)
+							end
+							return true
+						end
+						CreateTimeEvent(trim_open_event_id, trim_open_event_id, 0, reopen_trade_after_trim)
+						return true
+					end
+					original_start("trade", reopened_trader)
+					return true
+				end
+				CreateTimeEvent(open_event_id, open_event_id, 0.25, reopen_trade_after_materialize)
+				return
+			end
+		end
 		local hook_ok, should_defer = pcall(try_trim_before_trade, trader_id)
 		if not hook_ok then
 			trader_customizer_utils.log_line("! [TraderCustomizer] pre-trade hook failed: %s", tostring(should_defer))

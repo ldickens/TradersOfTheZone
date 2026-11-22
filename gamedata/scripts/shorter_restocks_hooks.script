@@ -10,15 +10,44 @@
 ---@field interval_seconds number Rolled gap in seconds used for the current schedule
 ---@field written_time GameTimeTable|nil Resupply time this mod last wrote into the trade profile (nil after an MCM change)
 ---@field written_window_ms integer|nil In-memory restock window in milliseconds for the last written_time (not saved)
+---@field pending_offline_restock boolean|nil True when one or more scheduled restocks elapsed offline and buy_supplies still needs to materialize on trade open
+
+local MAX_OFFLINE_STEPS = 100
+local OFFLINE_POLL_INTERVAL_SECONDS = 30
+local OFFLINE_POLL_EVENT_ID = "shorter_restocks_offline_poll"
+local MATERIALIZE_OPEN_DELAY_SECONDS = 0.25
 
 -- Per-trader schedule records, keyed by trader game object id
 local records = {}
 
 local restock_hook_installed = false
+local pre_trade_hook_installed = false
+local materializing_trader_id = nil
+local deferred_trade_open = {}
 
 -- ----------------------------------------------------------------------
 -- Sync: keeps one trader's record and resupply_time in step with the game
 -- ----------------------------------------------------------------------
+
+--- Writes a trader's profile resupply_time to match record.next_restock minus current_window_ms.
+---@param trader_id integer Game object id of the trader
+---@param record ShorterRestocksRecord Schedule record to sync to the trade profile
+---@param current_window_ms integer Current restock window in milliseconds
+---@return nil
+local function write_profile_resupply_time(trader_id, record, current_window_ms)
+	local profile = trade_manager.get_trade_profile(trader_id)
+	if not (profile and record.next_restock) then
+		return
+	end
+	local write_time = shorter_restocks_utils.milliseconds_to_game_time(
+		shorter_restocks_utils.game_time_to_milliseconds(record.next_restock) - current_window_ms
+	)
+	if not shorter_restocks_utils.game_times_equal(profile.resupply_time, write_time) then
+		profile.resupply_time = shorter_restocks_utils.copy_game_time_table(write_time)
+	end
+	record.written_time = write_time
+	record.written_window_ms = current_window_ms
+end
 
 --- Body of sync_trader (run under pcall). Detects a vanilla restock, schedules the next target and writes the resupply time.
 ---@param trader_id integer Game object id of the trader
@@ -34,6 +63,10 @@ local function sync_trader_body(trader_id)
 
 	local current_window_ms = shorter_restocks_schedule.restock_window_milliseconds()
 	local record = records[trader_id]
+	if materializing_trader_id == trader_id and record and record.next_restock ~= nil then
+		write_profile_resupply_time(trader_id, record, current_window_ms)
+		return record
+	end
 	if
 		record
 		and record.next_restock ~= nil
@@ -59,6 +92,7 @@ local function sync_trader_body(trader_id)
 			interval_seconds = 0,
 			written_time = nil,
 			written_window_ms = nil,
+			pending_offline_restock = false,
 		}
 		records[trader_id] = record
 		needs_schedule = true
@@ -89,14 +123,7 @@ local function sync_trader_body(trader_id)
 	end
 
 	-- vanilla restocks when now - resupply_time >= window, so the written time is the target minus the window
-	local write_time = shorter_restocks_utils.milliseconds_to_game_time(
-		shorter_restocks_utils.game_time_to_milliseconds(record.next_restock) - current_window_ms
-	)
-	if not shorter_restocks_utils.game_times_equal(profile.resupply_time, write_time) then
-		profile.resupply_time = shorter_restocks_utils.copy_game_time_table(write_time)
-	end
-	record.written_time = write_time
-	record.written_window_ms = current_window_ms
+	write_profile_resupply_time(trader_id, record, current_window_ms)
 	return record
 end
 
@@ -197,6 +224,7 @@ local function copy_records_for_save()
 			next_restock = shorter_restocks_utils.copy_game_time_table(record.next_restock),
 			interval_seconds = record.interval_seconds,
 			written_time = shorter_restocks_utils.copy_game_time_table(record.written_time),
+			pending_offline_restock = record.pending_offline_restock == true,
 		}
 	end
 	return saved_records
@@ -220,6 +248,7 @@ local function restore_records(saved_records)
 					next_restock = next_restock,
 					interval_seconds = type(saved_record.interval_seconds) == "number" and saved_record.interval_seconds or 0,
 					written_time = shorter_restocks_utils.copy_game_time_table(saved_record.written_time),
+					pending_offline_restock = saved_record.pending_offline_restock == true,
 				}
 			end
 		end
@@ -241,6 +270,191 @@ end
 ---@return nil
 function on_load_state(save_data)
 	records = restore_records(save_data.shorter_restocks)
+	materializing_trader_id = nil
+	deferred_trade_open = {}
+end
+
+--- Advances an offline trader's schedule record across all elapsed restock targets up to now_ms.
+---@param trader_id integer Game object id of the trader
+---@param record ShorterRestocksRecord Schedule record to advance
+---@param now_ms integer Current game time in milliseconds since the epoch
+---@return nil
+local function advance_offline_record(trader_id, record, now_ms)
+	local steps = 0
+	while steps < MAX_OFFLINE_STEPS and record.next_restock and shorter_restocks_utils.game_time_to_milliseconds(record.next_restock) <= now_ms do
+		record.last_restock = shorter_restocks_utils.copy_game_time_table(record.next_restock)
+		local next_restock, interval_seconds = shorter_restocks_schedule.compute_next_restock(trader_id, record.last_restock)
+		record.next_restock = next_restock
+		record.interval_seconds = interval_seconds
+		steps = steps + 1
+	end
+	if steps > 0 then
+		record.pending_offline_restock = true
+		write_profile_resupply_time(trader_id, record, shorter_restocks_schedule.restock_window_milliseconds())
+		if shorter_restocks.get_settings().debug_mode then
+			shorter_restocks_utils.log_line(
+				"[ShorterRestocks] %s advanced %d offline restock(s): last %s, next %s",
+				shorter_restocks_regions.trader_label(trader_id),
+				steps,
+				shorter_restocks_utils.format_game_time_text(record.last_restock),
+				shorter_restocks_utils.format_game_time_text(record.next_restock)
+			)
+		end
+	end
+end
+
+--- Polls all tracked offline traders and advances any whose next restock target has elapsed.
+---@return nil
+local function poll_offline_traders()
+	if not shorter_restocks.get_settings().enable then
+		return
+	end
+	local now_ms = shorter_restocks_utils.game_time_to_milliseconds(shorter_restocks_utils.read_current_game_time())
+	for trader_id, record in pairs(records) do
+		if
+			not shorter_restocks_regions.is_section_excluded(shorter_restocks_regions.get_trader_section(trader_id))
+			and level.object_by_id(trader_id) == nil
+		then
+			local server_object = alife_object(trader_id)
+			if server_object and (type(server_object.alive) ~= "function" or server_object:alive()) then
+				if record.next_restock and shorter_restocks_utils.game_time_to_milliseconds(record.next_restock) <= now_ms then
+					local advance_succeeded, advance_error = pcall(advance_offline_record, trader_id, record, now_ms)
+					if not advance_succeeded then
+						shorter_restocks_utils.log_line(
+							"! [ShorterRestocks] offline advance failed for id %s: %s",
+							tostring(trader_id),
+							tostring(advance_error)
+						)
+					end
+				end
+			end
+		end
+	end
+end
+
+--- Timer callback for periodic offline trader schedule polling. Re-arms itself and returns false.
+---@return boolean finished Always false
+local function on_offline_poll_timer()
+	local poll_succeeded, poll_error = pcall(poll_offline_traders)
+	if not poll_succeeded then
+		shorter_restocks_utils.log_line("! [ShorterRestocks] offline poll failed: %s", tostring(poll_error))
+	end
+	ResetTimeEvent(OFFLINE_POLL_EVENT_ID, OFFLINE_POLL_EVENT_ID, OFFLINE_POLL_INTERVAL_SECONDS)
+	return false
+end
+
+--- Runs an immediate offline schedule poll on load/level transition and starts the periodic poll timer.
+---@return nil
+function on_actor_first_update()
+	local poll_succeeded, poll_error = pcall(poll_offline_traders)
+	if not poll_succeeded then
+		shorter_restocks_utils.log_line("! [ShorterRestocks] offline poll failed on first update: %s", tostring(poll_error))
+	end
+	CreateTimeEvent(OFFLINE_POLL_EVENT_ID, OFFLINE_POLL_EVENT_ID, OFFLINE_POLL_INTERVAL_SECONDS, on_offline_poll_timer)
+end
+
+--- Reports whether a trader has an elapsed offline restock waiting to materialize on trade open.
+---@param trader_id integer Game object id of the trader
+---@return boolean pending True when buy_supplies still needs to materialize for this trader
+function has_pending_offline_restock(trader_id)
+	local record = records[trader_id]
+	return record ~= nil and record.pending_offline_restock == true
+end
+
+--- Materializes a trader's pending offline restock by invoking trade_manager.update with force_refresh.
+---@param trader_id integer Game object id of the trader
+---@return boolean materialized True when a pending offline restock was materialized now
+function materialize_pending_restock(trader_id)
+	if not shorter_restocks.get_settings().enable then
+		return false
+	end
+	local record = records[trader_id]
+	if not (record and record.pending_offline_restock) then
+		return false
+	end
+	local live_trader = level.object_by_id(trader_id)
+	if not (live_trader and live_trader:alive()) then
+		return false
+	end
+	materializing_trader_id = trader_id
+	record.pending_offline_restock = false
+	local update_succeeded, update_error = pcall(trade_manager.update, live_trader, true)
+	materializing_trader_id = nil
+	if not update_succeeded then
+		record.pending_offline_restock = true
+		shorter_restocks_utils.log_line(
+			"! [ShorterRestocks] materialize pending restock failed for id %s: %s",
+			tostring(trader_id),
+			tostring(update_error)
+		)
+		return false
+	end
+	if shorter_restocks.get_settings().debug_mode then
+		shorter_restocks_utils.log_line(
+			"[ShorterRestocks] %s materialized pending offline restock on trade open",
+			shorter_restocks_regions.trader_label(trader_id)
+		)
+	end
+	return true
+end
+
+--- Wraps ui_inventory.start once so pending offline restocks materialize before the trade UI opens.
+---@return nil
+function install_pre_trade_hook()
+	if pre_trade_hook_installed then
+		return
+	end
+	if not (ui_inventory and type(ui_inventory.start) == "function") then
+		shorter_restocks_utils.log_line("~ [ShorterRestocks] ui_inventory.start not found; pre-trade materialize hook disabled")
+		return
+	end
+	pre_trade_hook_installed = true
+	local original_start = ui_inventory.start
+	--- Wrapper around ui_inventory.start: materializes any pending offline restock and briefly defers opening trade.
+	---@param mode string Inventory UI mode
+	---@param trader_object game_object|nil Target object when opening trade
+	---@param ... any Extra arguments passed through to the original
+	---@return any ... Original ui_inventory.start return values, or nil when opening is deferred
+	ui_inventory.start = function(mode, trader_object, ...)
+		if
+			mode ~= "trade"
+			or not trader_object
+			or type(trader_object.id) ~= "function"
+			or (ui_inventory.GUI and ui_inventory.GUI:IsShown())
+		then
+			return original_start(mode, trader_object, ...)
+		end
+		local trader_id = trader_object:id()
+		if deferred_trade_open[trader_id] then
+			return
+		end
+		local materialize_succeeded, materialized = pcall(materialize_pending_restock, trader_id)
+		if not materialize_succeeded then
+			shorter_restocks_utils.log_line(
+				"! [ShorterRestocks] pre-trade materialize failed for id %s: %s",
+				tostring(trader_id),
+				tostring(materialized)
+			)
+			return original_start(mode, trader_object, ...)
+		end
+		if materialized == true then
+			deferred_trade_open[trader_id] = true
+			local open_event_id = "shorter_restocks_open_" .. trader_id
+			--- Re-opens trade after buy_supplies spawns the trader's restocked items.
+			---@return boolean finished Always true
+			local function reopen_trade_after_materialize()
+				deferred_trade_open[trader_id] = nil
+				local reopened_trader = level.object_by_id(trader_id)
+				if reopened_trader and reopened_trader:alive() and db.actor and db.actor:alive() then
+					original_start("trade", reopened_trader)
+				end
+				return true
+			end
+			CreateTimeEvent(open_event_id, open_event_id, MATERIALIZE_OPEN_DELAY_SECONDS, reopen_trade_after_materialize)
+			return
+		end
+		return original_start(mode, trader_object, ...)
+	end
 end
 
 -- ----------------------------------------------------------------------

@@ -154,10 +154,11 @@ end
 -- MCM / engine callbacks
 -- ----------------------------------------------------------------------
 
---- Reloads the settings when the actor first updates.
+--- Reloads the settings when the actor first updates and starts offline schedule polling.
 ---@return nil
 local function on_actor_first_update()
 	settings = load_settings()
+	shorter_restocks_hooks.on_actor_first_update()
 end
 
 --- Reloads the settings after an MCM change, then re-rolls every record from its last restock.
@@ -220,7 +221,21 @@ function get_trader_region(trader_id)
 	return shorter_restocks_regions.resolve_trader_region(trader_id)
 end
 
---- Engine entry point: registers the callbacks once and installs the trade update hook.
+--- Reports whether a trader has an elapsed offline restock waiting to materialize on trade open.
+---@param trader_id integer Game object id of the trader
+---@return boolean pending True when buy_supplies still needs to materialize for this trader
+function has_pending_offline_restock(trader_id)
+	return shorter_restocks_hooks.has_pending_offline_restock(trader_id)
+end
+
+--- Materializes a trader's pending offline restock by invoking trade_manager.update with force_refresh.
+---@param trader_id integer Game object id of the trader
+---@return boolean materialized True when a pending offline restock was materialized now
+function materialize_pending_restock(trader_id)
+	return shorter_restocks_hooks.materialize_pending_restock(trader_id)
+end
+
+--- Engine entry point: registers the callbacks once and installs the trade hooks.
 ---@return nil
 function on_game_start()
 	if not callbacks_registered then
@@ -231,4 +246,5 @@ function on_game_start()
 		RegisterScriptCallback("load_state", shorter_restocks_hooks.on_load_state)
 	end
 	shorter_restocks_hooks.install_trade_update_hook()
+	shorter_restocks_hooks.install_pre_trade_hook()
 end
