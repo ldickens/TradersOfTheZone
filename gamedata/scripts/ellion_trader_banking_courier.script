@@ -95,6 +95,7 @@ local COURIER_TEXT_IDS = {
 	OFFER_NEWS_TEXT_ID = "st_ellion_courier_offer_news",
 	REMINDER_NEWS_TEXT_ID = "st_ellion_courier_reminder_news",
 	ADD_TO_SHIPMENT_TEXT_ID = "st_ellion_courier_add_to_shipment",
+	ADD_ALL_TO_SHIPMENT_TEXT_ID = "st_ellion_courier_add_all_to_shipment",
 	SHIPMENT_WEIGHT_TEXT_ID = "st_ellion_courier_shipment_weight",
 	SHIPMENT_FULL_TEXT_ID = "st_ellion_courier_shipment_full",
 	SHIPMENT_BANK_FULL_TEXT_ID = "st_ellion_courier_shipment_bank_full",
@@ -115,6 +116,7 @@ local SHIPMENT_UI_CONSTANTS = {
 	SHIPMENT_LABEL_XML_PATH = "shipment_weight",
 	SHIPMENT_PROPERTY_NAMES = { "move", "move_all" },
 	ADD_TO_SHIPMENT_PROPERTY_NAME = "ellion_courier_add_to_shipment",
+	ADD_ALL_TO_SHIPMENT_PROPERTY_NAME = "ellion_courier_add_all_to_shipment",
 	SHIPMENT_SOURCE_BAGS = { actor_bag = true, actor_equ = true, npc_bag = true },
 	SHIPMENT_LABEL_HEIGHT_PX = 18,
 	SHIPMENT_GAP_PX = 4,
@@ -242,6 +244,7 @@ courier_settings = {
 ---@field pending_refresh_until_ms number|nil time_global value until which the shipment cells are retried
 ---@field next_retry_ms number|nil time_global value before which pending shipment cell sync retries wait
 ---@field pending_move_refresh boolean true while a deferred shipment move refresh is pending
+---@field last_shift_hover_item_id integer|nil id of the shipment item last returned by Shift hover, nil when Shift is released or nothing is hovered
 
 ---Destination of a shipment that passed is_valid_destination. Used to sort the destinations. Holds plain values only.
 ---@class EllionTraderBankingDestination
@@ -1310,8 +1313,9 @@ end
 ---@param item_or_id game_object|integer the item being moved, or its id
 ---@param from_bag string bag the item leaves
 ---@param to_bag string|nil bag the item goes to, nil for a double click
+---@param include_stack_children boolean|nil true to move the stack children too, as when Ctrl is held
 ---@return EllionTraderBankingShipmentMove|nil shipment_move the move, nil when it does not involve the shipment
-local function build_shipment_move(inventory_window, item_or_id, from_bag, to_bag)
+local function build_shipment_move(inventory_window, item_or_id, from_bag, to_bag, include_stack_children)
 	local trader_id = get_active_shipment_trader_id(inventory_window)
 	if not trader_id then
 		return nil
@@ -1332,7 +1336,7 @@ local function build_shipment_move(inventory_window, item_or_id, from_bag, to_ba
 	end
 	local item_ids = { [item_object:id()] = true }
 	local weight_kg = item_object:weight()
-	if inventory_window.holding_ctrl and inventory_window:Cond_Childs(item_object, from_bag) then
+	if (include_stack_children or inventory_window.holding_ctrl) and inventory_window:Cond_Childs(item_object, from_bag) then
 		local cell_info = inventory_window.CC[from_bag]:GetCell_ID(item_object:id())
 		for child_id in pairs(cell_info.childs) do
 			item_ids[child_id] = true
@@ -1424,12 +1428,24 @@ local function is_shipment_modifier_held()
 	return key_state(bound_key) ~= 0
 end
 
+---Returns true while either Shift key is held.
+---@return boolean is_held true when the left or right Shift key is down
+local function is_shift_key_held()
+	if type(key_state) ~= "function" or DIK_keys == nil then
+		return false
+	end
+	local left_shift = DIK_keys.DIK_LSHIFT
+	local right_shift = DIK_keys.DIK_RSHIFT
+	return (left_shift ~= nil and key_state(left_shift) ~= 0) or (right_shift ~= nil and key_state(right_shift) ~= 0)
+end
+
 ---Moves an item from the actor or the bank into the shipment of the active shipment pane, with the same checks as a drag into the shipment. A refused move shows its message through check_shipment_move.
 ---@param inventory_window table the UIInventory window
 ---@param item_or_id game_object|integer the item to move, or its id
 ---@param from_bag string bag the item leaves
+---@param include_stack_children boolean|nil true to move the stack children too
 ---@return boolean is_moved true when the move ran
-local function try_add_item_to_shipment(inventory_window, item_or_id, from_bag)
+local function try_add_item_to_shipment(inventory_window, item_or_id, from_bag, include_stack_children)
 	local origin_trader_id = get_active_shipment_trader_id(inventory_window)
 	if not origin_trader_id or not SHIPMENT_UI_CONSTANTS.SHIPMENT_SOURCE_BAGS[from_bag] then
 		return false
@@ -1442,7 +1458,7 @@ local function try_add_item_to_shipment(inventory_window, item_or_id, from_bag)
 	if not item_object then
 		return false
 	end
-	local move_plan = build_shipment_move(inventory_window, item_object, from_bag, SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID)
+	local move_plan = build_shipment_move(inventory_window, item_object, from_bag, SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID, include_stack_children)
 	if not move_plan then
 		return false
 	end
@@ -1456,6 +1472,36 @@ local function try_add_item_to_shipment(inventory_window, item_or_id, from_bag)
 	for item_index, move_item_id in ipairs(move_item_ids) do
 		local should_defer_refresh = item_index < #move_item_ids
 		run_shipment_item_move(inventory_window, move_item_id, from_bag, SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID, should_defer_refresh)
+	end
+	return true
+end
+
+---Moves an item and its whole stack from the shipment of the active shipment pane back to the actor, with the same checks as a drag out of the shipment.
+---@param inventory_window table the UIInventory window
+---@param item_object game_object the shipment item to return
+---@return boolean is_moved true when the move ran
+local function try_return_stack_from_shipment(inventory_window, item_object)
+	local origin_trader_id = get_active_shipment_trader_id(inventory_window)
+	if not origin_trader_id then
+		return false
+	end
+	if get_shipment_box_object(origin_trader_id) == nil then
+		log_line("~", "return from shipment ignored, the shipment box of trader %s is not loaded", tostring(origin_trader_id))
+		return false
+	end
+	local move_plan = build_shipment_move(inventory_window, item_object, SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID, "actor_bag", true)
+	if not move_plan then
+		return false
+	end
+	if not check_shipment_move(inventory_window, move_plan) then
+		return false
+	end
+	local move_item_ids = {}
+	for move_item_id in pairs(move_plan.item_ids) do
+		table.insert(move_item_ids, move_item_id)
+	end
+	for item_index, move_item_id in ipairs(move_item_ids) do
+		run_shipment_item_move(inventory_window, move_item_id, SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID, "actor_bag", item_index < #move_item_ids)
 	end
 	return true
 end
@@ -2279,6 +2325,14 @@ local function create_shipment_pane(inventory_window)
 		precondition1 = { "EllionCourier_Cond_AddToShipment" },
 		action = { "EllionCourier_Action_AddToShipment" },
 	}
+	inventory_window.properties[SHIPMENT_UI_CONSTANTS.ADD_ALL_TO_SHIPMENT_PROPERTY_NAME] = {
+		index = 7.6,
+		name = COURIER_TEXT_IDS.ADD_ALL_TO_SHIPMENT_TEXT_ID,
+		mode = { loot = true },
+		cont = { actor_equ = true, actor_bag = true, npc_bag = true },
+		precondition1 = { "EllionCourier_Cond_AddAllToShipment" },
+		action = { "EllionCourier_Action_AddAllToShipment" },
+	}
 	-- Created after the cell container, so the dropdown list draws above the cells.
 	local destination_dropdown = create_destination_dropdown(pane_xml, inventory_window)
 	local send_button = create_send_button(pane_xml, inventory_window)
@@ -2302,6 +2356,7 @@ local function create_shipment_pane(inventory_window)
 		pending_refresh_until_ms = nil,
 		next_retry_ms = nil,
 		pending_move_refresh = false,
+		last_shift_hover_item_id = nil,
 	}
 end
 
@@ -2330,6 +2385,7 @@ local function close_shipment_pane(inventory_window)
 	shipment_pane.pending_refresh_until_ms = nil
 	shipment_pane.next_retry_ms = nil
 	shipment_pane.pending_move_refresh = false
+	shipment_pane.last_shift_hover_item_id = nil
 	inventory_window.ellion_courier_move_plan = nil
 	if not was_shipment_on then
 		return
@@ -2598,6 +2654,41 @@ local function finish_close(inventory_window, ...)
 	return ...
 end
 
+---Returns the stack of the hovered shipment item to the actor while Shift is held. Each item is returned once per hover, so holding Shift over the same cell does not repeat the move. Runs after the original Update has iterated every cell container, so no container changes mid-iteration. Runs under pcall through finish_update.
+---@param inventory_window table the UIInventory window whose Update ran
+---@return nil
+local function process_shift_hover_return(inventory_window)
+	local shipment_pane = inventory_window.ellion_courier_shipment_pane
+	if not shipment_pane or not shipment_pane.shipment_on then
+		return
+	end
+	if not is_shift_key_held() then
+		shipment_pane.last_shift_hover_item_id = nil
+		return
+	end
+	local hover_state = inventory_window.hover
+	if not hover_state or hover_state.bag ~= SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID or type(hover_state.idx) ~= "number" then
+		shipment_pane.last_shift_hover_item_id = nil
+		return
+	end
+	local shipment_container = inventory_window.CC and inventory_window.CC[SHIPMENT_UI_CONSTANTS.SHIPMENT_BAG_ID]
+	if not shipment_container then
+		shipment_pane.last_shift_hover_item_id = nil
+		return
+	end
+	local hovered_item = shipment_container:GetObj(hover_state.idx)
+	if not hovered_item then
+		shipment_pane.last_shift_hover_item_id = nil
+		return
+	end
+	local hovered_item_id = hovered_item:id()
+	if shipment_pane.last_shift_hover_item_id == hovered_item_id then
+		return
+	end
+	shipment_pane.last_shift_hover_item_id = hovered_item_id
+	try_return_stack_from_shipment(inventory_window, hovered_item)
+end
+
 ---Flushes any deferred shipment move refresh and retries the shipment cells under pcall while their box object is not loaded, and passes the original Update return values through.
 ---@param inventory_window table the UIInventory window whose Update ran
 ---@param ... any return values of the original Update
@@ -2617,6 +2708,7 @@ local function finish_update(inventory_window, ...)
 			log_line("!", "shipment cells retry failed: %s", tostring(retry_error))
 		end
 	end
+	run_guarded("shipment shift hover return", process_shift_hover_return, inventory_window)
 	return ...
 end
 
@@ -2867,6 +2959,24 @@ local function install_inventory_hook()
 	---@return nil
 	function ui_inventory.UIInventory:EllionCourier_Action_AddToShipment(item_id, from_bag)
 		run_guarded("Add to shipment action", try_add_item_to_shipment, self, item_id, from_bag)
+	end
+
+	---Context menu precondition of Add all to shipment: shown for stacked items of the actor or the bank that have stack children while the shipment pane is active.
+	---@param self table the UIInventory window
+	---@param item_object game_object|nil the item of the context menu
+	---@param from_bag string bag of the item
+	---@return boolean is_shown true when the menu entry is shown
+	function ui_inventory.UIInventory:EllionCourier_Cond_AddAllToShipment(item_object, from_bag)
+		return get_active_shipment_trader_id(self) ~= nil and SHIPMENT_UI_CONSTANTS.SHIPMENT_SOURCE_BAGS[from_bag] == true and item_object ~= nil and self:Cond_Childs(item_object, from_bag) == true
+	end
+
+	---Context menu action of Add all to shipment: moves the item and its stack children into the shipment.
+	---@param self table the UIInventory window
+	---@param item_id integer id of the item of the context menu
+	---@param from_bag string bag of the item
+	---@return nil
+	function ui_inventory.UIInventory:EllionCourier_Action_AddAllToShipment(item_id, from_bag)
+		run_guarded("Add all to shipment action", try_add_item_to_shipment, self, item_id, from_bag, true)
 	end
 
 	---Moves the clicked item into the shipment when the quick-add key is held, the bag is a shipment source and the shipment pane is active.
