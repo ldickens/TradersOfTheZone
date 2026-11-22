@@ -240,7 +240,7 @@ Dummy ammo (`ammo_knife*`, `ammo_binoc`, `ammo_batteries*`, `ammo_dyno`, `*_heli
 | global_percent | 40 | Global share of types kept. |
 | empty_boost | 10 | Boost added per empty category (%). |
 | types_deviation | 20 | Random deviation applied to the types share. |
-| quantity_percent | 80 | Master quantity share (used by groups set to -5). |
+| quantity_percent | 40 | Master quantity share (used by groups set to -5). |
 | quantity_deviation | 20 | Random deviation applied to copy counts. |
 | rarity_bias | 50 | How strongly expensive types are less likely to survive. |
 
@@ -557,7 +557,7 @@ Dialogue preconditions and actions (`can_exchange_contacts`, `exchange_contacts`
 
 Between restocks, trader stock slowly loses copies, as if NPC stalkers were buying supplies. A restock refills the trader as usual and starts a new depletion clock.
 
-- **Ticks:** each trader has a clock in game time. Every tick (default 15 game minutes), each stock section gets one roll. A successful roll removes one copy of that section.
+- **Ticks:** each trader has a clock in game time. Every tick (default 45 game minutes), each stock section gets one roll. A successful roll removes one copy of that section.
 - **Which traders:** only the traders in the `trader_keys` table deplete (see trader_customizer_depletion below). A key matches a trader by its section or its name. Matches are found by story id when the actor first updates, and when the game updates the trader.
 - **Clock sync:** a trader's clock follows its real last restock time. When a trader is first matched, or is restocked, its clock is set to that time.
 - **No restock record:** a matched trader with no restock record yet (found by story id and not updated) is assumed to have been restocked half a cycle ago (12 hours with the default restock window, or half of the Restocks interval while the Restocks part is enabled). Ticks for that half cycle may run at once, up to the catch-up limit.
@@ -575,7 +575,7 @@ Debug mode adds one trace line per depleted section, and one log line per trader
 | Option | Default | Meaning |
 |---|---|---|
 | Enable depletion | on | Turns depletion on or off. |
-| Tick length (game minutes) | 15 | Game minutes per tick. 15 to 240. |
+| Tick length (game minutes) | 45 | Game minutes per tick. 15 to 240. |
 | Catch-up limit (ticks) | 24 | Most ticks applied at once for a trader that was away. 1 to 48. |
 | Rate multiplier (%) | 100 | Scales every group rate. 0 = no depletion, 300 = three times as fast. |
 | Minimum copies | 0 | Every section keeps at least this many copies. 0 to 5. |
