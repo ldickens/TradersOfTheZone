@@ -255,7 +255,7 @@ Dummy ammo (`ammo_knife*`, `ammo_binoc`, `ammo_batteries*`, `ammo_dyno`, `*_heli
 
 #### Groups page
 
-- `<group>_types`: types share for the group. -5 means untouched. Defaults: guns, handguns, knives, attachments, outfits, helmets, backpacks and belt 40; explosives, weapon_parts and armor_parts 50; ammo_basic 60; ammo_ap 50; ammo_special 40; food, medical, repair and crafting_materials 60; mags 25.
+- `<group>_types`: types share for the group. -5 means untouched. Defaults: guns, handguns, knives, attachments, outfits, helmets, backpacks and belt 40; explosives, weapon_parts and armor_parts 50; ammo_basic 60; ammo_ap 50; ammo_special 40; food, medical, repair and crafting_materials 60; mags 40.
 - `<group>_quantity`: quantity share for the group. Default -5 means use the master `quantity_percent`.
 
 #### Events page

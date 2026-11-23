@@ -69,7 +69,7 @@ op = {
 			{ id = "crafting_materials_types", type = "track", val = 2, min = -5, max = 100, step = 5, def = 60 },
 			{ id = "crafting_materials_quantity", type = "track", val = 2, min = -5, max = 100, step = 5, def = -5 },
 			{ id = "mags_title", type = "desc", clr = {255, 255, 215, 0}, text = "ui_mcm_trader_customizer_grp_mags" },
-			{ id = "mags_types", type = "track", val = 2, min = -5, max = 100, step = 5, def = 25 },
+			{ id = "mags_types", type = "track", val = 2, min = -5, max = 100, step = 5, def = 40 },
 			{ id = "mags_quantity", type = "track", val = 2, min = -5, max = 100, step = 5, def = -5 },
 		}},
 		{ id = "tc_events", sh = true, gr = {
