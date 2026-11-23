@@ -144,7 +144,7 @@ local function finish_route(record, cleared)
 		log_info("route of trader %s cleared, next %s shipment boosted", tostring(record.trader_id), tostring(record.group_key))
 	else
 		release_route(record)
-		local limited_hours = tonumber(trader_quests.get_setting("limited_stock_hours")) or 72
+		local limited_hours = tonumber(trader_quests.get_setting("limited_stock_hours")) or 36
 		trader_quests.set_limited_stock(record.trader_id, limited_hours)
 		trader_quests.send_quest_message(record.trader_display_name, format_translated(TEXT_FAIL_MESSAGE), record.trader_icon)
 		log_info("route of trader %s not cleared, stock limited for %s hours", tostring(record.trader_id), tostring(limited_hours))
@@ -286,7 +286,7 @@ local function start_route_quest(trader_id, group_key)
 		smart_name = smart_object:name(),
 		is_mutant_squad = use_mutants,
 		started_at = trader_quests.now_as_table(),
-		time_limit_hours = tonumber(trader_quests.get_setting("route_time_limit_hours")) or 48,
+		time_limit_hours = tonumber(trader_quests.get_setting("route_time_limit_hours")) or 24,
 		last_reminder_day = trader_quests.get_game_day_key(),
 	}
 	quest_state.route_record = record
