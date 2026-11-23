@@ -1055,7 +1055,7 @@ The Quests sub-menu has three pages.
 - Mutant share of route squads (%), default 50.
 - Route time limit (hours), default 24.
 - Boost of the forced shipment (%), default 300.
-- Limited stock amount (%), default 50, and limited stock time (hours), default 36.
+- Limited stock amount (%), default 50, and limited stock time (hours), default 38.
 
 ### How the quests play
 

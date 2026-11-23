@@ -144,7 +144,7 @@ local function finish_route(record, cleared)
 		log_info("route of trader %s cleared, next %s shipment boosted", tostring(record.trader_id), tostring(record.group_key))
 	else
 		release_route(record)
-		local limited_hours = tonumber(trader_quests.get_setting("limited_stock_hours")) or 36
+		local limited_hours = tonumber(trader_quests.get_setting("limited_stock_hours")) or 38
 		trader_quests.set_limited_stock(record.trader_id, limited_hours)
 		trader_quests.send_quest_message(record.trader_display_name, format_translated(TEXT_FAIL_MESSAGE), record.trader_icon)
 		log_info("route of trader %s not cleared, stock limited for %s hours", tostring(record.trader_id), tostring(limited_hours))
