@@ -7,9 +7,6 @@
 	<string id="ui_mcm_menu_tq_general">
 		<text>General</text>
 	</string>
-	<string id="ui_mcm_menu_tq_rescue">
-		<text>Courier rescue</text>
-	</string>
 	<string id="ui_mcm_menu_tq_route">
 		<text>Clear the route</text>
 	</string>
@@ -30,50 +27,13 @@
 		<text>Cooldown after a quest starts (hours)</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_general_quest_cooldown_hours_desc">
-		<text>Game hours after a quest starts before another quest can start. Shared by the courier rescue and the route quest.</text>
+		<text>Game hours after a quest starts before another quest can start.</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_general_morning_reminders">
 		<text>Morning reminders</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_general_morning_reminders_desc">
-		<text>While a quest runs, its trader sends one PDA message each morning, around 07:00. Not sent during the courier escort.</text>
-	</string>
-
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_enable_rescue">
-		<text>Enable courier rescue</text>
-	</string>
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_enable_rescue_desc">
-		<text>Failed part searches of Ellion's TraderRequests can start a rescue of the courier who was carrying the part. Needs TraderRequests.</text>
-	</string>
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_rescue_chance">
-		<text>Rescue chance per failed part (%)</text>
-	</string>
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_rescue_chance_desc">
-		<text>Chance that a failed part search starts a courier rescue.</text>
-	</string>
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_alive_percent">
-		<text>Outcome weight: courier alive</text>
-	</string>
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_alive_percent_desc">
-		<text>Relative weight of the courier being alive and escorted back to the trader. The weights need not add up to 100.</text>
-	</string>
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_dead_percent">
-		<text>Outcome weight: courier dead</text>
-	</string>
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_dead_percent_desc">
-		<text>Relative weight of the courier being dead when the actor arrives. The part is lost.</text>
-	</string>
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_stash_percent">
-		<text>Outcome weight: stash</text>
-	</string>
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_outcome_stash_percent_desc">
-		<text>Relative weight of the courier handing over a stash with the part instead of coming back.</text>
-	</string>
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_rescue_time_limit_hours">
-		<text>Rescue time limit (hours)</text>
-	</string>
-	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_rescue_rescue_time_limit_hours_desc">
-		<text>Game hours to free the courier before the rescue fails. The escort itself has no limit.</text>
+		<text>While a quest runs, its trader sends one PDA message each morning, around 07:00.</text>
 	</string>
 
 	<string id="ui_mcm_traders_of_the_zone_trader_quests_tq_route_enable_route">
