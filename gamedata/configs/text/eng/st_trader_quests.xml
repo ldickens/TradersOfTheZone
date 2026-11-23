@@ -29,6 +29,10 @@
 		<text>The route is clear, thank you. Expect a bigger shipment soon.</text>
 	</string>
 
+	<string id="st_trader_quests_route_paid_msg">
+		<text>The route is clear, thank you. Here are %s RU for your trouble. Expect a bigger shipment soon.</text>
+	</string>
+
 	<string id="st_trader_quests_route_fail_msg">
 		<text>The route is still blocked. I'll have to cut back on stock for a while.</text>
 	</string>

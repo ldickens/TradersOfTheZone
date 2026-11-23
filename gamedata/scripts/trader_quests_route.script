@@ -28,6 +28,11 @@ local TEXT_START_MESSAGE = "st_trader_quests_route_start_msg"
 local TEXT_DONE_MESSAGE = "st_trader_quests_route_done_msg"
 local TEXT_FAIL_MESSAGE = "st_trader_quests_route_fail_msg"
 local TEXT_REMINDER_MESSAGE = "st_trader_quests_route_reminder_msg"
+local TEXT_PAID_MESSAGE = "st_trader_quests_route_paid_msg"
+local ROUTE_CASH_MIN_HUNDREDS = 20
+local ROUTE_CASH_MAX_HUNDREDS = 120
+local ROUTE_BOOST_MAX_ATTEMPTS = 72
+local ROUTE_BOOST_RETRY_INTERVAL_SECONDS = 3600
 
 ---Clear-the-route record, kept in quest_state.route_record. Plain values and ids only.
 ---@class TraderQuestsRouteRecord
@@ -42,6 +47,11 @@ local TEXT_REMINDER_MESSAGE = "st_trader_quests_route_reminder_msg"
 ---@field started_at TraderQuestsGameTime game time when the quest started
 ---@field time_limit_hours number hours allowed to clear the route
 ---@field last_reminder_day integer game day key (year * 10000 + month * 100 + day) of the last morning reminder
+---@field cash_paid boolean|nil true once the cash reward of the cleared route was handled, so it is never paid twice
+---@field cash_amount integer|nil cash reward in RU that was paid, nil when the payment failed
+---@field boost_pending boolean|nil true while the route is cleared but the shipment boost was not accepted yet
+---@field boost_retry_count integer|nil number of shipment boost attempts so far
+---@field boost_last_attempt_at TraderQuestsGameTime|nil game time of the last shipment boost attempt
 
 ---Missed shipment roll context of TraderCustomizer on_shipment_roll_missed_listeners, as read by this quest.
 ---@class TraderQuestsMissedShipmentRoll
@@ -49,11 +59,10 @@ local TEXT_REMINDER_MESSAGE = "st_trader_quests_route_reminder_msg"
 ---@field source string where the shipment roll came from
 ---@field group_key string shipment group that was rolled
 
----Ends the route quest: unpins the squad, releases mutants from forced online and removes the squad when the actor is out of sight. A cleared route forces the next shipment of the group. A failed one limits the trader's stock.
----@param record TraderQuestsRouteRecord route record that ends
----@param cleared boolean true when every squad member is dead in time
+---Clears the route record, unpins the squad, releases mutants from forced online and removes the squad when the actor is out of sight.
+---@param record TraderQuestsRouteRecord route record that is released
 ---@return nil
-local function finish_route(record, cleared)
+local function release_route(record)
 	quest_state.route_record = nil
 	trader_quests.unpin_squad_from_quest(record.squad_id, record.squad_section)
 	local squad_server = trader_quests.find_quest_squad(record.squad_id, record.squad_section)
@@ -61,23 +70,99 @@ local function finish_route(record, cleared)
 		squad_server.force_online = nil
 	end
 	trader_quests.remove_squad_if_out_of_sight(record.squad_id, record.squad_section)
+end
+
+---Pays the random cash reward of a cleared route, once per route. The paid flag is set before the payment, so a retry never pays twice.
+---@param record TraderQuestsRouteRecord cleared route record; cash_paid and cash_amount are written
+---@return nil
+local function pay_route_cash(record)
+	if record.cash_paid then
+		return
+	end
+	if not db.actor then
+		log_error("[%s] route cash reward could not be paid: no actor", tostring(record.trader_id))
+		return
+	end
+	record.cash_paid = true
+	local cash_amount = math.random(ROUTE_CASH_MIN_HUNDREDS, ROUTE_CASH_MAX_HUNDREDS) * 100
+	local payment_ok, payment_error = pcall(db.actor.give_money, db.actor, cash_amount)
+	if not payment_ok then
+		log_error("[%s] route cash reward of %s RU could not be paid: %s", tostring(record.trader_id), tostring(cash_amount), tostring(payment_error))
+		return
+	end
+	record.cash_amount = cash_amount
+	local news_ok, news_error = pcall(news_manager.relocate_money, db.actor, "in", cash_amount)
+	if not news_ok then
+		log_error("[%s] route cash reward news failed: %s", tostring(record.trader_id), tostring(news_error))
+	end
+	log_info("[%s] route cash reward of %s RU paid", tostring(record.trader_id), tostring(cash_amount))
+end
+
+---Tries once to force the boosted next shipment of the route group. Counts the attempt and records its game time on the record.
+---@param record TraderQuestsRouteRecord cleared route record; boost_retry_count and boost_last_attempt_at are written
+---@return boolean forced true when TraderCustomizer accepted the forced shipment
+local function try_force_route_boost(record)
+	record.boost_retry_count = (record.boost_retry_count or 0) + 1
+	record.boost_last_attempt_at = trader_quests.now_as_table()
+	local boost_percent = tonumber(trader_quests.get_setting("route_boost_percent")) or 300
+	local forced_ok, forced_result = pcall(trader_customizer_events.force_next_shipment, record.trader_id, record.group_key, boost_percent, false)
+	if forced_ok and forced_result == true then
+		return true
+	end
+	log_error("[%s] next %s shipment could not be forced (attempt %s of %s), boost pending: %s", tostring(record.trader_id), tostring(record.group_key), tostring(record.boost_retry_count), tostring(ROUTE_BOOST_MAX_ATTEMPTS), tostring(forced_result))
+	return false
+end
+
+---Builds the done message of a cleared route: with the paid cash amount, or the plain done message when no cash was paid.
+---@param record TraderQuestsRouteRecord cleared route record, cash_amount is read
+---@return string message_text the done message
+local function build_done_message(record)
+	if record.cash_amount == nil then
+		return format_translated(TEXT_DONE_MESSAGE)
+	end
+	return format_translated(TEXT_PAID_MESSAGE, tostring(record.cash_amount))
+end
+
+---Ends the route quest: unpins the squad, releases mutants from forced online and removes the squad when the actor is out of sight. A cleared route forces the next shipment of the group. A failed one limits the trader's stock. A cleared route pays the cash reward once; when the shipment cannot be forced the record is kept with boost_pending and retried, and dropped after ROUTE_BOOST_MAX_ATTEMPTS.
+---@param record TraderQuestsRouteRecord route record that ends
+---@param cleared boolean true when every squad member is dead in time
+---@return boolean finished false while a cleared route waits for its shipment boost (the record is kept with boost_pending), true otherwise
+local function finish_route(record, cleared)
 	if cleared then
-		local boost_percent = tonumber(trader_quests.get_setting("route_boost_percent")) or 300
-		local forced_ok, forced_result = pcall(trader_customizer_events.force_next_shipment, record.trader_id, record.group_key, boost_percent, false)
-		if not forced_ok or forced_result ~= true then
-			log_warning("[%s] next shipment could not be forced: %s", tostring(record.group_key), tostring(forced_result))
+		pay_route_cash(record)
+		if not try_force_route_boost(record) then
+			if record.boost_retry_count < ROUTE_BOOST_MAX_ATTEMPTS then
+				record.boost_pending = true
+				return false
+			end
+			release_route(record)
+			log_error("[%s] next %s shipment boost dropped after %s attempts", tostring(record.trader_id), tostring(record.group_key), tostring(record.boost_retry_count))
+			return true
 		end
-		trader_quests.send_quest_message(record.trader_display_name, format_translated(TEXT_DONE_MESSAGE), record.trader_icon)
+		release_route(record)
+		trader_quests.send_quest_message(record.trader_display_name, build_done_message(record), record.trader_icon)
 		log_info("route of trader %s cleared, next %s shipment boosted", tostring(record.trader_id), tostring(record.group_key))
 	else
+		release_route(record)
 		local limited_hours = tonumber(trader_quests.get_setting("limited_stock_hours")) or 72
 		trader_quests.set_limited_stock(record.trader_id, limited_hours)
 		trader_quests.send_quest_message(record.trader_display_name, format_translated(TEXT_FAIL_MESSAGE), record.trader_icon)
 		log_info("route of trader %s not cleared, stock limited for %s hours", tostring(record.trader_id), tostring(limited_hours))
 	end
+	return true
 end
 
----Runs one poll of the route quest: a PDA abandon or the time limit fails it, no squad or no members left clears it. Without a record, a task that already has a last check result keeps that result; otherwise it fails.
+---Retries the shipment boost of a cleared route that waits for it, at most once per ROUTE_BOOST_RETRY_INTERVAL_SECONDS of game time.
+---@param record TraderQuestsRouteRecord route record with boost_pending
+---@return boolean finished true when the route ended (boost accepted or dropped), false while it still waits
+local function retry_pending_route_boost(record)
+	if record.boost_last_attempt_at ~= nil and trader_quests.seconds_since(record.boost_last_attempt_at) < ROUTE_BOOST_RETRY_INTERVAL_SECONDS then
+		return false
+	end
+	return finish_route(record, true)
+end
+
+---Runs one poll of the route quest: a PDA abandon or the time limit fails it, no squad or no members left clears it. Without a record, a task that already has a last check result keeps that result; otherwise it fails. A cleared route waiting for its shipment boost keeps running.
 ---@param task_object any task object of the route quest; last_check_task is read when no record exists
 ---@param task_id string task id of the route quest
 ---@return string|nil status "complete", "fail" or nil while the quest runs
@@ -90,14 +175,22 @@ local function run_route_status(task_object, task_id)
 		log_warning("[%s] status poll without a route record, failing the task", task_id)
 		return "fail"
 	end
+	if record.boost_pending then
+		if retry_pending_route_boost(record) then
+			return "complete"
+		end
+		return nil
+	end
 	if db.actor:get_task(task_id, true) == nil then
 		finish_route(record, false)
 		return "fail"
 	end
 	local squad_server = trader_quests.find_quest_squad(record.squad_id, record.squad_section)
 	if squad_server == nil or squad_server:npc_count() == 0 then
-		finish_route(record, true)
-		return "complete"
+		if finish_route(record, true) then
+			return "complete"
+		end
+		return nil
 	end
 	if trader_quests.seconds_since(record.started_at) >= record.time_limit_hours * SECONDS_PER_HOUR then
 		finish_route(record, false)
@@ -277,11 +370,15 @@ local function limited_stock_trim_modifier(trim_context)
 	return nil
 end
 
----Ends the route when its record exists but its PDA task is gone: the route counts as not cleared. Called after a load, from the missed shipment roll listener and from the periodic orphan sweep.
+---Ends the route when its record exists but its PDA task is gone: the route counts as not cleared. Called after a load, from the missed shipment roll listener and from the periodic orphan sweep. A cleared route waiting for its shipment boost is retried instead.
 ---@return nil
 function check_orphaned_record()
 	local record = quest_state.route_record
 	if record ~= nil and task_manager.get_task_manager().task_info[ROUTE_TASK_ID] == nil then
+		if record.boost_pending then
+			retry_pending_route_boost(record)
+			return
+		end
 		log_warning("[%s] route task is gone, the route counts as not cleared", tostring(record.trader_id))
 		finish_route(record, false)
 	end
@@ -296,11 +393,11 @@ function validate_after_load()
 	check_orphaned_record()
 end
 
----Sends the morning reminder of the route quest once per game day, while the route is still blocked. The day is recorded first, so a skipped day does not stack. Nothing is sent while the trader is gone.
+---Sends the morning reminder of the route quest once per game day, while the route is still blocked. The day is recorded first, so a skipped day does not stack. Nothing is sent while the trader is gone. No reminder while the boost is pending.
 ---@return nil
 function send_morning_reminder()
 	local record = quest_state.route_record
-	if record == nil or not trader_quests.is_morning_reminder_due(record) then
+	if record == nil or record.boost_pending or not trader_quests.is_morning_reminder_due(record) then
 		return
 	end
 	record.last_reminder_day = trader_quests.get_game_day_key()
