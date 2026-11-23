@@ -174,7 +174,7 @@ Ammo is split into three tier groups (basic, AP, special), each with its own sli
 
 On top of the trimming, two optional events run on each restock (see the Events page under MCM options):
 
-- **Shipments:** a restock may bring a shipment. One random category (weapons, food, medical and so on) is boosted, so the trader keeps more of it. If the boosted category has items in stock, the trader sends a PDA news message about it.
+- **Shipments:** a restock may bring a shipment. One random category (weapons, food, medical and so on) is boosted, so the trader keeps more of it. A boost above 100% can also add stock: when the boosted quantity share goes above 100%, the mod spawns extra copies of the item types that survived the trim. It never adds new item types. If the boosted category has items in stock, the trader sends a PDA news message about it.
 - **Post-storm shortage:** after an emission or psi storm ends, each trader's next restock is lean. Every category keeps a smaller share of its items. The lean restock only applies within a time window after the storm.
 
 There is also an optional **trader contacts** feature (see Trader contacts): you exchange PDA contacts with a trader, and the mod tells you by PDA when that trader's restock is due, even when the trader is on another level.
@@ -193,8 +193,8 @@ Between restocks, **dynamic depletion** slowly removes copies from trader stock 
    Lists apply to any non-quest item, including ammo and ungrouped items (artifacts, misc, mutant parts). So `= 0` can remove ammo or artifacts from a trader. A list entry wins over the group filters for that section: a listed item is decided only by its chance and is never touched by the group's types or quantity stages.
 3. **Count empty categories.** An active group with no items left after the list removals counts as empty. Items kept by a list count as content. Groups set to untouched do not count, and neither does Mags when the Mags mod is not installed.
 4. **Apply the boost.** Each empty category adds +10% (configurable). The total is shared multiplicatively across the non-empty groups: `multiplier = 1 + total / non-empty groups`. Example: a medic with only Medical and Food has 10 empty groups, so the total is +100%, and each non-empty group is multiplied by 1.5.
-5. **Types stage.** The kept share is global % x group types % x boost, then +/- types deviation. This gives the share of distinct types kept. Fractions are rounded randomly. Rarity bias makes expensive types less likely to survive.
-6. **Quantity stage.** Each kept type keeps the group quantity % (or the master quantity % if the group is set to -5), then +/- quantity deviation applied to its copies. The minimum is 1 copy.
+5. **Types stage.** The kept share is global % x group types % x boost x trim modifiers (shipment and route boosts), then +/- types deviation. This gives the share of distinct types kept, capped at 100% of the types in stock. Fractions are rounded randomly. Rarity bias makes expensive types less likely to survive.
+6. **Quantity stage.** Each kept type keeps the group quantity % (or the master quantity % if the group is set to -5) x trim modifiers, then +/- quantity deviation applied to its copies. The empty-category boost does not apply here. The minimum is 1 copy. This share is not capped at 100%: above 100%, the mod spawns extra copies of that type in the trader's inventory. For example, a 300% shipment boost on a 50% quantity share gives 150%, so a type with 4 copies ends up with about 6.
 7. **Offline or not-ready traders.** If the trader was offline or not ready during the restock, the trim happens when you open trade with him, and the trade window refreshes. A trader whose restock was never detected is trimmed the first time you open trade with it. Saves made before this tracking existed keep this first-trade trim off, because the mod cannot tell which traders were already trimmed; restocks the mod detects are still trimmed as usual.
 
 ### Groups
@@ -266,7 +266,7 @@ The Events page holds the shipment and post-storm shortage options. Events loggi
 |---|---|---|
 | Enable shipments | on | Turns shipments on or off. |
 | Shipment chance per restock (%) | 15 | Chance that a restock includes a shipment. 0 = never, 100 = every restock. |
-| Shipment boost (%) | 300 | Multiplier on the boosted category's kept share. 300 = three times as much of that category survives the trim. 100 = no boost. |
+| Shipment boost (%) | 300 | Multiplier on the boosted category's kept share. 300 = three times as much of that category survives the trim. 100 = no boost. When the boosted quantity share goes above 100%, extra copies of the surviving item types are spawned. The types share stays capped at the types in stock. |
 | Shipment PDA news | on | Sends a PDA news message when a shipment arrives and the boosted category has items in stock. |
 | Enable post-storm shortage | on | Turns the post-storm shortage on or off. |
 | Shortage keep (%) | 50 | Multiplier applied to all categories on the lean restock. 100 = no shortage. |
@@ -338,9 +338,9 @@ Known trader identifiers:
 `before_trim_modifiers` is an array of functions. Each trim calls them once, before any group is decided. A function receives a context table and may return a modifier table (or nothing):
 
 - **Context** (`trim_context`): `trader_id` (number), `label` (string), `trader_type` (`"supplier"`, `"barman"`, `"medic"`, `"mechanic"` or nil), `total` (number, items in the trader before the trim), `groups` (table: group key -> `{distinct = number, copies = number}`, unlisted pool counts before the trim, only for groups that have unlisted items).
-- **Modifier** (returned table): `global` (number, multiplier for every group) and `groups` (table: group key -> number, multiplier for that group). Both default to 1. 1 leaves the group unchanged, 0 keeps nothing, negative values count as 0. Values above 1 are allowed, but the keep fraction is still capped at 100%.
+- **Modifier** (returned table): `global` (number, multiplier for every group) and `groups` (table: group key -> number, multiplier for that group). Both default to 1. 1 leaves the group unchanged, 0 keeps nothing, negative values count as 0. Values above 1 are allowed. The types fraction is still capped at 100%, but the quantity fraction is not: above 100%, extra copies of each kept type are spawned in the trader's inventory.
 
-The multipliers of all modifiers are multiplied together per group. They scale the types fraction and the quantity fraction of that group. They do not change the lists (listed sections), the empty-category count or the empty-category boost. A function that returns a non-table is ignored. A function that raises an error is logged (`trim modifier failed`) and the other functions still run.
+The multipliers of all modifiers are multiplied together per group. They scale the types fraction and the quantity fraction of that group, so a modifier above 1 can add copies of kept types and the mod can add stock. They do not change the lists (listed sections), the empty-category count or the empty-category boost. A function that returns a non-table is ignored. A function that raises an error is logged (`trim modifier failed`) and the other functions still run.
 
 ```lua
 function on_game_start()
@@ -350,7 +350,7 @@ function on_game_start()
       return { global = 0.5 }                     -- medics keep half as much unlisted stock
     end
     if trim_context.groups.food then
-      return { groups = { food = 2 } }            -- food keeps up to twice the usual fraction (capped at 100%)
+      return { groups = { food = 2 } }            -- food keeps twice the usual fraction (types capped at 100%, copies may exceed it)
     end
     return nil
   end

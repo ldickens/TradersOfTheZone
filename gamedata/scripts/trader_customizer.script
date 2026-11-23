@@ -437,6 +437,48 @@ end
 -- ----------------------------------------------------------------------
 -- Trim (steps 1-7). Works on the snapshot only; never touches npc/item userdata.
 -- ----------------------------------------------------------------------
+---@class ExtraCopyEntry
+---@field section string Item section to create
+---@field trader_id integer Id of the trader that receives the copy
+---@field group_key string Stock group the section belongs to
+
+--- Creates the extra copies a boost above 100% adds to a trader's inventory.
+---@param copies_to_create ExtraCopyEntry[] One entry per copy to create
+---@return table<string, integer> created_counts_by_group Number of created copies per group key
+local function create_extra_copies(copies_to_create)
+	local created_counts_by_group = {}
+	for _, copy_entry in ipairs(copies_to_create) do
+		local creation_succeeded, creation_error = pcall(function()
+			local trader_object = level.object_by_id(copy_entry.trader_id)
+			if trader_object and not trader_object:alive() then
+				return
+			end
+			local trader_server_object = alife_object(copy_entry.trader_id)
+			if not trader_server_object then
+				return
+			end
+			local created_server_object = alife_create(
+				copy_entry.section,
+				trader_server_object.position,
+				trader_server_object.m_level_vertex_id,
+				trader_server_object.m_game_vertex_id,
+				copy_entry.trader_id
+			)
+			if created_server_object then
+				created_counts_by_group[copy_entry.group_key] = (created_counts_by_group[copy_entry.group_key] or 0) + 1
+			end
+		end)
+		if not creation_succeeded then
+			trader_customizer_utils.log_line(
+				"! [TraderCustomizer] extra copy of %s failed: %s",
+				tostring(copy_entry.section),
+				tostring(creation_error)
+			)
+		end
+	end
+	return created_counts_by_group
+end
+
 -- internal: used by trader_customizer_hooks
 --- Decides which items to release from a snapshot (steps 1-7) and releases them.
 ---@param stock_snapshot StockSnapshot Snapshot from collect_stock
@@ -447,6 +489,8 @@ function trim_snapshot(stock_snapshot, label)
 	local merged, listed, pool = stock_snapshot.merged, stock_snapshot.listed, stock_snapshot.pool
 	local total = stock_snapshot.total
 	local ids_to_release = {}
+	---@type ExtraCopyEntry[]
+	local copies_to_create = {}
 	local kept_listed_counts = {}
 	local group_results = {}
 	for _, group_key in ipairs(GROUP_ORDER) do
@@ -592,10 +636,20 @@ function trim_snapshot(stock_snapshot, label)
 					if quantity_deviation_fraction > 0 then
 						quantity_fraction = quantity_fraction * (1 + (math.random() * 2 - 1) * quantity_deviation_fraction)
 					end
-					quantity_fraction = trader_customizer_utils.clamp01(quantity_fraction)
+					quantity_fraction = math.max(0, quantity_fraction)
 					local copies_to_keep = math.max(1, trader_customizer_utils.prob_round(copy_count * quantity_fraction))
 					for i = copies_to_keep + 1, copy_count do
 						ids_to_release[#ids_to_release + 1] = section_ids[i]
+					end
+					if copies_to_keep > copy_count then
+						local extra_copies_to_create = copies_to_keep - copy_count
+						for _ = 1, extra_copies_to_create do
+							copies_to_create[#copies_to_create + 1] = {
+								section = section,
+								trader_id = stock_snapshot.trader_id,
+								group_key = group_key,
+							}
+						end
 					end
 					copies_kept = copies_kept + copies_to_keep
 					group_result.kept_sections[section] = (group_result.kept_sections[section] or 0) + copies_to_keep
@@ -630,6 +684,15 @@ function trim_snapshot(stock_snapshot, label)
 		if server_object then
 			alife_release(server_object)
 			removed = removed + 1
+		end
+	end
+	local created_counts_by_group = create_extra_copies(copies_to_create)
+	if current_settings.debug_mode then
+		for _, group_key in ipairs(GROUP_ORDER) do
+			local created_count = created_counts_by_group[group_key]
+			if created_count then
+				trace("%s: created %d extra copies", group_key, created_count)
+			end
 		end
 	end
 

@@ -383,7 +383,7 @@
 		<text>Shipment boost (%)</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shipment_boost_desc">
-		<text>Multiplier applied to the boosted category's kept share. 300 = three times as much of that category survives the trim. 100 = no boost.</text>
+		<text>Multiplier applied to the boosted category's kept share. 300 = three times as much of that category survives the trim. 100 = no boost. Above 100% of the copies, extra copies of the kept item types are added. No new item types are added.</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_events_shipment_news">
 		<text>Shipment PDA news</text>
