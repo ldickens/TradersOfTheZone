@@ -361,6 +361,19 @@ function has_pending_offline_restock(trader_id)
 	return record ~= nil and record.pending_offline_restock == true
 end
 
+--- Returns the next restock targets of every tracked trader except one.
+---@param trader_id integer Game object id of the trader to leave out
+---@return integer[] other_target_milliseconds_list Next restock targets in milliseconds since the epoch
+function get_other_target_milliseconds(trader_id)
+	local other_target_milliseconds_list = {}
+	for other_trader_id, record in pairs(records) do
+		if other_trader_id ~= trader_id and record.next_restock ~= nil then
+			other_target_milliseconds_list[#other_target_milliseconds_list + 1] = shorter_restocks_utils.game_time_to_milliseconds(record.next_restock)
+		end
+	end
+	return other_target_milliseconds_list
+end
+
 --- Materializes a trader's pending offline restock by invoking trade_manager.update with force_refresh.
 ---@param trader_id integer Game object id of the trader
 ---@return boolean materialized True when a pending offline restock was materialized now

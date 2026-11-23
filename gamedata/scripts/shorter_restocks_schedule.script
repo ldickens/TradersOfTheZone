@@ -8,6 +8,8 @@
 
 local DEFAULT_RESTOCK_HOURS = 24
 local MIN_COUNTDOWN_GAP_HOURS = 1
+local RESTOCK_STAGGER_MINUTES = 20
+local MAX_STAGGER_ITERATIONS = 1000
 
 -- Setting keys of the four delivery slots (-1 = disabled)
 local DELIVERY_SLOT_KEYS = { "delivery_hour_1", "delivery_hour_2", "delivery_hour_3", "delivery_hour_4" }
@@ -86,6 +88,60 @@ local function next_slot_milliseconds(earliest_milliseconds, slot_hours)
 	end
 end
 
+--- Returns a time unchanged. Used as the snap function in countdown mode.
+---@param candidate_milliseconds integer Time in milliseconds since the epoch
+---@return integer unchanged_milliseconds The same time
+local function keep_milliseconds_unchanged(candidate_milliseconds)
+	return candidate_milliseconds
+end
+
+--- Delays a restock target until it is at least spacing_milliseconds away from every other target, snapping after each move.
+---@param candidate_milliseconds integer Unstaggered target in milliseconds since the epoch
+---@param other_target_milliseconds_list integer[] Targets of the other traders in milliseconds since the epoch (not modified)
+---@param spacing_milliseconds integer Minimum distance to every other target
+---@param snap_to_slot_function fun(candidate_milliseconds: integer): integer Moves a time to the first allowed time at or after it
+---@return integer staggered_milliseconds Staggered target, never earlier than the snapped candidate
+local function stagger_target_milliseconds(candidate_milliseconds, other_target_milliseconds_list, spacing_milliseconds, snap_to_slot_function)
+	local sorted_other_targets = {}
+	for i = 1, #other_target_milliseconds_list do
+		sorted_other_targets[i] = other_target_milliseconds_list[i]
+	end
+	table.sort(sorted_other_targets)
+	local staggered_milliseconds = candidate_milliseconds
+	for _ = 1, MAX_STAGGER_ITERATIONS do
+		staggered_milliseconds = snap_to_slot_function(staggered_milliseconds)
+		local colliding_target_milliseconds = nil
+		for _, other_target_milliseconds in ipairs(sorted_other_targets) do
+			if math.abs(staggered_milliseconds - other_target_milliseconds) < spacing_milliseconds then
+				colliding_target_milliseconds = other_target_milliseconds
+				break
+			end
+		end
+		if colliding_target_milliseconds == nil then
+			return staggered_milliseconds
+		end
+		staggered_milliseconds = colliding_target_milliseconds + spacing_milliseconds
+	end
+	shorter_restocks_utils.log_line("~ [ShorterRestocks] restock stagger hit %d iterations; using the last candidate", MAX_STAGGER_ITERATIONS)
+	return staggered_milliseconds
+end
+
+--- Reads the restock targets of every other trader, falling back to an empty list when they cannot be read.
+---@param trader_id integer Game object id of the trader being scheduled
+---@return integer[] other_target_milliseconds_list Targets of the other traders in milliseconds since the epoch
+local function read_other_target_milliseconds(trader_id)
+	if not (shorter_restocks_hooks and shorter_restocks_hooks.get_other_target_milliseconds) then
+		shorter_restocks_utils.log_line("~ [ShorterRestocks] other restock targets unavailable; skipping restock stagger")
+		return {}
+	end
+	local read_succeeded, other_targets_or_error = pcall(shorter_restocks_hooks.get_other_target_milliseconds, trader_id)
+	if not read_succeeded or type(other_targets_or_error) ~= "table" then
+		shorter_restocks_utils.log_line("~ [ShorterRestocks] reading other restock targets failed: %s; skipping restock stagger", tostring(other_targets_or_error))
+		return {}
+	end
+	return other_targets_or_error
+end
+
 -- internal: used by shorter_restocks_hooks
 --- Computes the next restock target of a trader from its last restock.
 --- Scheduled mode uses the first delivery slot at or after last restock + gap; countdown mode uses last restock + gap.
@@ -107,10 +163,24 @@ function compute_next_restock(trader_id, last_restock)
 	local gap_milliseconds = roll_gap_milliseconds(trader_region, use_schedule)
 	local earliest_milliseconds = shorter_restocks_utils.game_time_to_milliseconds(last_restock) + gap_milliseconds
 	local next_milliseconds = earliest_milliseconds
+	local snap_to_slot_function = keep_milliseconds_unchanged
 	if use_schedule then
 		next_milliseconds = next_slot_milliseconds(earliest_milliseconds, slot_hours)
+		--- Moves a time to the first enabled delivery slot at or after it.
+		---@param candidate_milliseconds integer Time in milliseconds since the epoch
+		---@return integer slot_milliseconds Time of the chosen slot in milliseconds since the epoch
+		snap_to_slot_function = function(candidate_milliseconds)
+			return next_slot_milliseconds(candidate_milliseconds, slot_hours)
+		end
 	end
-	return shorter_restocks_utils.milliseconds_to_game_time(next_milliseconds), gap_milliseconds / shorter_restocks_utils.MS_PER_SECOND, trader_region
+	local staggered_milliseconds = stagger_target_milliseconds(
+		next_milliseconds,
+		read_other_target_milliseconds(trader_id),
+		RESTOCK_STAGGER_MINUTES * shorter_restocks_utils.MS_PER_MINUTE,
+		snap_to_slot_function
+	)
+	local staggered_gap_milliseconds = gap_milliseconds + (staggered_milliseconds - next_milliseconds)
+	return shorter_restocks_utils.milliseconds_to_game_time(staggered_milliseconds), staggered_gap_milliseconds / shorter_restocks_utils.MS_PER_SECOND, trader_region
 end
 
 -- internal: used by shorter_restocks_hooks
