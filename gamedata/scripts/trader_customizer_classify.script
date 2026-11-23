@@ -41,10 +41,38 @@ local AMMO_SPECIAL_MIN_TIER = 5
 -- ----------------------------------------------------------------------
 local class_cache = {} -- section -> group key, "quest", an ammo tier group, or false
 local cost_cache = {} -- section -> cost
+local ammo_base_section_cache = {} -- section -> lower-case base section
 
---- Picks the ammo tier group of an ammo section. Bad and verybad variants share their base round's tier. Whitelisted base rounds (ammo_whitelist) are ungrouped.
+--- Returns the lower-case base round of an ammo section, without its _verybad, _bad and _self suffixes (cached).
 ---@param section string Ammo section name
----@return "ammo_basic"|"ammo_ap"|"ammo_special"|false group_key Ammo tier group, or false for dummy, whitelisted and non-weapon ammo (never filtered by groups)
+---@return string base_section Lower-case base section
+local function get_ammo_base_section(section)
+	local cached_base_section = ammo_base_section_cache[section]
+	if cached_base_section then
+		return cached_base_section
+	end
+	-- quality suffix first (verybad before bad), then the _self variant suffix
+	local base_section = string.lower(section)
+	if trader_customizer_utils.has_suffix(base_section, AMMO_VERYBAD_SUFFIX) then
+		base_section = trader_customizer_utils.strip_suffix(base_section, AMMO_VERYBAD_SUFFIX)
+	elseif trader_customizer_utils.has_suffix(base_section, AMMO_BAD_SUFFIX) then
+		base_section = trader_customizer_utils.strip_suffix(base_section, AMMO_BAD_SUFFIX)
+	end
+	base_section = trader_customizer_utils.strip_suffix(base_section, AMMO_SELF_SUFFIX)
+	ammo_base_section_cache[section] = base_section
+	return base_section
+end
+
+--- Checks whether a section is a whitelisted round (ammo_whitelist), including its _bad, _verybad and _self variants.
+---@param section string Item section name
+---@return boolean whitelisted True when the base round of the section is in ammo_whitelist
+function is_whitelisted_ammo(section)
+	return trader_customizer.ammo_whitelist[get_ammo_base_section(section)] and true or false
+end
+
+--- Picks the ammo tier group of an ammo section. Bad and verybad variants share their base round's tier. Whitelisted base rounds (ammo_whitelist) are ammo_basic.
+---@param section string Ammo section name
+---@return "ammo_basic"|"ammo_ap"|"ammo_special"|false group_key Ammo tier group, or false for dummy and non-weapon ammo (never filtered by groups)
 local function classify_ammo_tier(section)
 	local section_lower = string.lower(section)
 	for _, dummy_prefix in ipairs(AMMO_DUMMY_PREFIXES) do
@@ -56,18 +84,11 @@ local function classify_ammo_tier(section)
 		return false
 	end
 
-	-- quality suffix first (verybad before bad), then the _self variant suffix
-	local base_section = section_lower
-	if trader_customizer_utils.has_suffix(base_section, AMMO_VERYBAD_SUFFIX) then
-		base_section = trader_customizer_utils.strip_suffix(base_section, AMMO_VERYBAD_SUFFIX)
-	elseif trader_customizer_utils.has_suffix(base_section, AMMO_BAD_SUFFIX) then
-		base_section = trader_customizer_utils.strip_suffix(base_section, AMMO_BAD_SUFFIX)
-	end
-	base_section = trader_customizer_utils.strip_suffix(base_section, AMMO_SELF_SUFFIX)
+	local base_section = get_ammo_base_section(section)
 
-	-- whitelisted rounds are ungrouped; the _self strip above means handmade ammo_12x70_buck_self is whitelisted too
+	-- whitelisted rounds are basic ammo; get_ammo_base_section strips _self, so handmade ammo_12x70_buck_self is whitelisted too
 	if trader_customizer.ammo_whitelist[base_section] then
-		return false
+		return "ammo_basic"
 	end
 
 	if trader_customizer_utils.has_suffix(base_section, AMMO_AP_SUFFIX) or AMMO_AP_SET[base_section] then

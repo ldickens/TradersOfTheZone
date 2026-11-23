@@ -23,6 +23,7 @@ local QUEST_GROUP_KEY = "quest"
 local UNGROUPED_GROUP_KEY = "ungrouped"
 local AMMO_BASIC_GROUP_KEY = "ammo_basic"
 local IMMUNE_KEEP_CHANCE = 100
+local WHITELISTED_AMMO_FLOOR = 1
 
 -- Group keys that have a <group>_rate option on the tc_depletion page (ungrouped included).
 -- Any other group key from the core is treated as ungrouped, like the core does.
@@ -60,7 +61,7 @@ local MAIN_GENERAL_KEY_SET = { enable = true, debug_mode = true }
 
 --[[
 	reserve_floor: section -> minimum copies that depletion never goes below. Plain string keys.
-	A section missing from this table has a floor of 0 (min_copies still applies).
+	A section missing from this table has a floor of 0, or 1 for whitelisted ammo (trader_customizer.ammo_whitelist); min_copies still applies.
 	The floor used is max(reserve_floor[section], min_copies).
 
 	group_rate_override: group key -> percent chance per tick (0-100). Wins over the MCM <group>_rate
@@ -447,7 +448,7 @@ local function collect_depletable_stock(trader_object, trader_type)
 			return
 		end
 		if not (group_key and DEPLETION_GROUP_SET[group_key]) then
-			-- ungrouped by the core: common ammo the core leaves ungrouped uses the ammo basic rate
+			-- ungrouped by the core: ammo the core leaves ungrouped (dummy ammo) uses the ammo basic rate
 			if IsAmmo(item) then
 				group_key = AMMO_BASIC_GROUP_KEY
 			else
@@ -501,7 +502,10 @@ local function deplete_trader_stock(trader_object, trader_type, ticks_due)
 
 		local item_ids = section_stock.item_ids
 		local remaining_count = #item_ids
-		local reserved_copies = tonumber(reserve_floor[section]) or 0
+		local reserved_copies = tonumber(reserve_floor[section])
+		if reserved_copies == nil then
+			reserved_copies = trader_customizer_classify.is_whitelisted_ammo(section) and WHITELISTED_AMMO_FLOOR or 0
+		end
 		local section_floor = math.max(reserved_copies, minimum_copies)
 		if group_rate > 0 and remaining_count > section_floor then
 			local removed_count = 0

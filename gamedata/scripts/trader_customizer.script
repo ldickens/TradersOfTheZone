@@ -243,8 +243,11 @@ classify_override = {}
 
 --[[
 	ammo_whitelist: set of lower-case base ammo sections (without _bad or _verybad), value true.
-	Whitelisted ammo is never cut by the group filters, and that includes its damaged variants
-	(_bad, _verybad) and the handmade _self variant (ammo_12x70_buck_self counts as ammo_12x70_buck).
+	Whitelisted ammo is in the ammo_basic group but is never removed entirely by the group filters:
+	the types stage always keeps it, and the quantity stage still trims its copies (at least 1 stays).
+	Depletion keeps at least one copy of it (a reserve_floor entry for the exact section overrides that).
+	This includes its damaged variants (_bad, _verybad) and the handmade _self variant
+	(ammo_12x70_buck_self counts as ammo_12x70_buck).
 	Per-trader lists still apply, so a list entry can still remove a whitelisted round.
 	Edits must happen in on_game_start, before any trade, because classification is cached per section.
 
@@ -540,7 +543,6 @@ function trim_snapshot(stock_snapshot, label)
 			effective_fraction = trader_customizer_utils.clamp01(effective_fraction)
 			local types_to_keep = trader_customizer_utils.prob_round(distinct_type_count * effective_fraction)
 			group_result.types_total = distinct_type_count
-			group_result.types_kept = types_to_keep
 
 			local keyed_entries = {}
 			for i, section in ipairs(section_names) do
@@ -563,16 +565,19 @@ function trim_snapshot(stock_snapshot, label)
 			end)
 
 			local chosen_sections = {}
+			local kept_type_count = 0
 			for i = 1, distinct_type_count do
 				local section = keyed_entries[i].section
-				if i <= types_to_keep then
+				if i <= types_to_keep or trader_customizer_classify.is_whitelisted_ammo(section) then
 					chosen_sections[section] = true
+					kept_type_count = kept_type_count + 1
 				else
 					for _, id in ipairs(group_pool[section]) do
 						ids_to_release[#ids_to_release + 1] = id
 					end
 				end
 			end
+			group_result.types_kept = kept_type_count
 
 			-- 5. Quantity stage
 			local group_quantity_setting = current_settings[QTY_KEY[group_key]]
@@ -611,7 +616,7 @@ function trim_snapshot(stock_snapshot, label)
 				trace(
 					"%s: types %d/%d, copies %d/%d, eff %.0f%%%s",
 					group_key,
-					types_to_keep,
+					kept_type_count,
 					distinct_type_count,
 					copies_kept,
 					copies_total,
