@@ -31,7 +31,7 @@ All options are in MCM under **Traders of the Zone**, with the sub-menus **Resto
 
 - Do not run it together with other trader-stock trimmers (for example Trader Destockifier), because both would trim the same restock.
 - The Quests part adds listeners to the Stock part, and does not replace any of its functions.
-- Hideout Furniture: the workshop storage is safe from stash depletion by default, and stashes placed with Hideout Furniture are at risk by default. Both have an option on the Stashes page.
+- Hideout Furniture: the workshop storage is at risk from stash depletion by default, and stashes placed with Hideout Furniture are at risk by default. Both have an option on the Stashes page.
 - Ellion Courier Payments: its delivery packages can't be moved into a courier shipment. A package that Courier Payments registers with `track_stash` can be stolen from a stash (see the Trader Stashes Modding API).
 
 ## Restocks
@@ -721,7 +721,7 @@ Stashes you fill can lose items over time.
 - Catch-up is capped at 48 periods (12 in-game days). A stash left unopened for longer rolls for 48 periods at most.
 - While depletion is off, the clock keeps running but no items are taken, so that time is not robbed later.
 - Never taken: quest items, items that can't be traded, items on the backpack keep list (`actor_backpack_keep_items` in `items\settings\backpack_stash.ltx`), and containers that bind a container. The one exception is an item registered by id with `track_stash(box_id, stealable_item_id)`, such as a Courier Payments delivery package (see Modding API).
-- Never robbed: trader stash boxes, shipment boxes, transit boxes, hidden boxes, and (by default) the storage of Hideout Furniture workshops. The workshop storage is only robbed when the "Keep workshop storage safe" option is off.
+- Never robbed: trader stash boxes, shipment boxes, transit boxes, hidden boxes, and (when the "Keep workshop storage safe" option is on) the storage of Hideout Furniture workshops. The workshop storage is only robbed when the "Keep workshop storage safe" option is off.
 - Stashes placed with Hideout Furniture (sections starting with `placeable_`) are at risk by default. The "Keep placed Hideout Furniture stashes safe" option keeps them safe.
 - When items are taken, a message says that someone has been through the stash, and an open loot window refreshes.
 - Each theft is written to the log.
@@ -738,7 +738,7 @@ Without MCM, the defaults apply.
 - Theft weight cap (50): most weight in kg that one theft takes, most valuable items first.
 - Heavy item theft chance (50): chance in percent that an item heavier than the cap is stolen alone. The chance is scaled by the cap over the item weight.
 - Heavy item minimum chance (5): lowest chance in percent for a heavy item theft.
-- Keep workshop storage safe (on): keeps the Hideout Furniture workshop storage safe.
+- Keep workshop storage safe (off): keeps the Hideout Furniture workshop storage safe.
 - Keep placed Hideout Furniture stashes safe (off): keeps stashes placed with Hideout Furniture safe from stash depletion.
 - Debug logging (off): prints a trace line for every roll.
 

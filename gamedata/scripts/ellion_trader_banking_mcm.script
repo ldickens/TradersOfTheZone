@@ -13,7 +13,7 @@ op = {
 			{ id = "theft_budget_kg", type = "track", val = 2, min = 1, max = 400, step = 1, def = 50 },
 			{ id = "heavy_item_chance_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 50 },
 			{ id = "heavy_item_min_chance_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 5 },
-			{ id = "workshop_safe", type = "check", val = 1, def = true },
+			{ id = "workshop_safe", type = "check", val = 1, def = false },
 			{ id = "placeable_safe", type = "check", val = 1, def = false },
 			{ id = "debug_logging", type = "check", val = 1, def = false },
 		}},
