@@ -56,6 +56,15 @@ This part only changes when restocks happen. The stock itself is still produced 
 4. The mod writes the trader's resupply time as the target minus the restock window (the game's restock factor, 24 hours by default). The game restocks once that window has passed, so the restock lands on the target.
 5. The restock happens the next time the trader is updated after the target time.
 
+### Restock stagger
+
+Traders do not restock at the same moment. Each trader's next restock target is checked against every other trader's target:
+
+- If a target falls within 20 in-game minutes of another trader's target, the later trader's restock is delayed until it is at least 20 in-game minutes from every other target. Several collisions cascade, so the traders end up 20 in-game minutes apart.
+- The stagger only delays restocks, never brings them forward. It is fixed at 20 minutes and is not an MCM option.
+- **Scheduled mode:** a delayed target moves to the next allowed delivery slot, which can be on a later day.
+- The stagger applies when targets are computed: at the first sync, at an offline advance, and at an MCM re-roll. Existing saves keep their current targets until the next sync or re-roll.
+
 ### Regions
 
 | Region | Levels | Default gap (hours) |
@@ -199,7 +208,7 @@ Each item is classified once per section (the result is cached). The rules are e
 | 1 | `is_mag = true` in the section config | mags, but only when the `magazines` and `magazine_binder` scripts exist. Otherwise ungrouped (later rules are not checked). |
 | 2 | Class or kind in G_F1, G_F1_S, G_RGD5, G_RGD5_S, S_M209, S_VOG25, S_OG7B | explosives (hand grenades, GL grenades, RPG rockets). |
 | 2b | `is_component = true` in the section config | crafting_materials (ammo-making components, checked before `IsAmmo`). |
-| 3 | `IsAmmo` | ammo_basic, ammo_ap or ammo_special, by tier (see Ammo tiers below). Dummy and whitelisted ammo is ungrouped. |
+| 3 | `IsAmmo` | ammo_basic, ammo_ap or ammo_special, by tier (see Ammo tiers below). Whitelisted ammo is ammo_basic. Dummy ammo is ungrouped. |
 | 4 | Weapon with `IsItem("fake_ammo_wpn")` | knives. |
 | 5 | Weapon with kind or class in w_pistol, WP_HPSA, WP_PM, WP_USP45 | handguns. |
 | 6 | Any other weapon | guns. |
@@ -226,7 +235,7 @@ Ammo is classified by its section name. The base round is the section name witho
 
 Dummy ammo (`ammo_knife*`, `ammo_binoc`, `ammo_batteries*`, `ammo_dyno`, `*_heli`) is ungrouped and never filtered by groups. Launcher grenades and rockets are matched by rule 2 first and stay in Explosives.
 
-**Whitelisted ammo:** these basic pistol and shotgun rounds are ungrouped, so the group filters never cut them: 9x18 FMJ and PMM, 9x19 FMJ and PBP, .45 ACP FMJ, 12x70 buckshot, 12x76 slug (Zhekan), 20x70 buckshot and 23x75 KS-23 shrapnel. Damaged boxes (`_bad`, `_verybad`) and handmade buckshot (`_self`) are included. Per-trader lists can still remove them. The list is `trader_customizer.ammo_whitelist` (see ammo_whitelist below).
+**Whitelisted ammo:** these basic pistol and shotgun rounds are in ammo_basic, but the group filters never remove them completely. The types stage always keeps them, and the quantity stage still trims their copies down to at least 1. Depletion also keeps at least one copy (see Floor under Depletion). The rounds are 9x18 FMJ and PMM, 9x19 FMJ and PBP, .45 ACP FMJ, 12x70 buckshot, 12x76 slug (Zhekan), 20x70 buckshot and 23x75 KS-23 shrapnel. Damaged boxes (`_bad`, `_verybad`) and handmade buckshot (`_self`) are included. Per-trader lists can still remove them. The list is `trader_customizer.ammo_whitelist` (see ammo_whitelist below).
 
 ### MCM options (Stock)
 
@@ -442,7 +451,7 @@ end
 
 #### ammo_whitelist
 
-`ammo_whitelist` is a set of basic ammo base sections that the group filters never cut. Key: lower-case base section, without `_bad` or `_verybad` (damaged variants and the `_self` handmade variant are included automatically). Value: `true`. Whitelisted ammo is ungrouped, and per-trader `lists` still apply.
+`ammo_whitelist` is a set of basic ammo base sections that the group filters never remove completely. Key: lower-case base section, without `_bad` or `_verybad` (damaged variants and the `_self` handmade variant are included automatically). Value: `true`. Whitelisted ammo is classified as ammo_basic. The types stage always keeps it, and the Ammo - basic quantity slider still trims its copies down to at least 1. Depletion keeps at least one copy unless `reserve_floor` has an entry for that exact section. Per-trader `lists` still apply.
 
 The defaults are listed under Ammo tiers above. Edit the table in `on_game_start`, before any trade. Classification is cached per section for the session, so changes made later have no effect until you restart the game.
 
@@ -451,10 +460,10 @@ The defaults are listed under Ammo tiers above. Edit the table in `on_game_start
 function on_game_start()
     local whitelist = trader_customizer.ammo_whitelist
 
-    -- Add a basic rifle round so the group filters never cut it.
+    -- Add a basic rifle round so the group filters never remove it completely.
     whitelist["ammo_5.45x39_fmj"] = true
 
-    -- Remove buckshot from the whitelist, so the Ammo - basic sliders can cut it again.
+    -- Remove buckshot from the whitelist, so the Ammo - basic sliders can remove it completely again.
     whitelist["ammo_12x70_buck"] = nil
 end
 ```
@@ -563,8 +572,8 @@ Between restocks, trader stock slowly loses copies, as if NPC stalkers were buyi
 - **No restock record:** a matched trader with no restock record yet (found by story id and not updated) is assumed to have been restocked half a cycle ago (12 hours with the default restock window, or half of the Restocks interval while the Restocks part is enabled). Ticks for that half cycle may run at once, up to the catch-up limit.
 - **Restock:** a restock resets the clock, so a fresh restock starts from full stock.
 - **Catch-up:** a trader on another level, or offline, keeps its clock. When it comes online, the ticks that passed are applied at once, up to the catch-up limit (default 24 ticks). A longer absence applies the limit and sets the clock to now. Clocks, and the part of a tick each has built up, are saved with the game.
-- **Rates:** each group has its own chance per tick (see the options below). The rate multiplier scales every group rate. Items the Groups page does not cover (artifacts, misc, mutant parts) use the ungrouped rate. Ammo the core leaves ungrouped (whitelisted rounds and dummy ammo) uses the ammo basic rate. Quest items are never removed.
-- **Floor:** a section never goes below its floor, which is the larger of two values: its reserve (bandage 3, medkit 2, 12x70 buckshot 1, 9x18 FMJ 1, 9x19 FMJ 1, and 0 for other sections) and the Minimum copies option. Items that the trader lists keep at 100% are immune and are never removed. The default keep list (bandage, medkit, vodka and others) is such a list, so those items are never depleted.
+- **Rates:** each group has its own chance per tick (see the options below). The rate multiplier scales every group rate. Items the Groups page does not cover (artifacts, misc, mutant parts) use the ungrouped rate. Whitelisted rounds are ammo basic, and ammo the core leaves ungrouped (dummy ammo) also uses the ammo basic rate. Quest items are never removed.
+- **Floor:** a section never goes below its floor, which is the larger of two values: its reserve (bandage 3, medkit 2, 12x70 buckshot 1, 9x18 FMJ 1, 9x19 FMJ 1, 1 for every other whitelisted round, and 0 for other sections) and the Minimum copies option. Items that the trader lists keep at 100% are immune and are never removed. The default keep list (bandage, medkit, vodka and others) is such a list, so those items are never depleted.
 - **Pausing:** depletion does not run while an inventory or trade window is open. The clock keeps running, so the ticks that passed are applied after the window closes, up to the catch-up limit.
 - **Off:** depletion stops when the Stock part's Enable is off, or when Enable depletion is off.
 
@@ -588,7 +597,7 @@ Default group rates (%): food 60, medical 60, ammo basic 60, ammo AP 55, handgun
 The depletion is exposed on the `trader_customizer_depletion` script namespace. Three public tables can be changed from another script, in `on_game_start`:
 
 - `trader_keys`: NPC section or object name -> `true`. Only traders that match a key deplete. A trader matches by its section or its name. The list ships with the traders of every level from Cordon to Pripyat. Keys are checked with `get_valid_trader` at runtime, so a non-trading NPC in the list does nothing. Set a key to `nil` to exclude a built-in entry.
-- `reserve_floor`: section -> minimum copies that depletion never goes below. Plain string keys. The floor used is the larger of this value and the Minimum copies option.
+- `reserve_floor`: section -> minimum copies that depletion never goes below. Plain string keys. A whitelisted round (see ammo_whitelist) with no entry here has a reserve of 1, and an entry for its exact section replaces that. The floor used is the larger of this value and the Minimum copies option.
 - `group_rate_override`: group key -> percent chance per tick (0 to 100). When set for a group, it replaces the MCM rate of that group. The rate multiplier still applies. Group keys: `guns`, `handguns`, `knives`, `attachments`, `explosives`, `ammo_basic`, `ammo_ap`, `ammo_special`, `outfits`, `helmets`, `backpacks`, `belt`, `food`, `medical`, `repair`, `weapon_parts`, `armor_parts`, `crafting_materials`, `mags`, `ungrouped`.
 
 Items that the lists keep at 100% are immune, so a `reserve_floor` entry for such an item has no effect.
@@ -642,6 +651,7 @@ A personal stash, reached by talking to certain traders. Each stash trader holds
 - A stash's box is created when the stash is bought or the starter stash is assigned, and at load for any owned stash that has none. A trader that can't be found at load is handled when its stash is first opened, which creates the box then.
 - A stash's items stay in it between visits, and stash boxes and their contents are saved with the game.
 - If a stash trader dies, that stash is locked and its items are kept.
+- Fetch tasks also count the items in your trader stashes. Owned stashes of living traders whose stash box is loaded count, and on turn-in the missing items are moved from them to you. Quest items are never counted or moved.
 
 ### Courier
 
@@ -1012,7 +1022,7 @@ A quest that comes out of the trader system. A route quest can start when a trad
 
 ### Features
 
-- **Clear the route.** When the Stock part misses a shipment roll, a chance roll (5% by default) can start a quest. A hostile squad of stalkers or mutants is placed at a nearby smart terrain. Clearing it in time forces the next shipment of the same group with a boost. Failing it limits that trader's stock for a while.
+- **Clear the route.** When the Stock part misses a shipment roll, a chance roll (5% by default) can start a quest. A hostile squad of stalkers or mutants is placed at a nearby smart terrain. Clearing it in time forces the next shipment of the same group with a boost. Failing it limits that trader's stock for a while. Clearing the route also pays you a random cash reward between 2,000 and 12,000 RU, rounded to the nearest 100. The reward is paid once, and the next shipment of the same group is still forced with the boost.
 - **Morning reminders.** While a quest runs, its trader sends one PDA message each morning around 07:00.
 - **One route quest at a time**, with a cooldown after a quest starts.
 - Settings in MCM. Without MCM the defaults are used. If an MCM read fails, the defaults are used for the failed options and one `~` warning line is logged.
@@ -1043,6 +1053,7 @@ The Quests sub-menu has two pages.
 
 1. A shipment roll is missed and the quest chance hits. A hostile squad is placed at a smart terrain, the task is given, and the trader tells you about the blocked road.
 2. When every member of the squad is dead, the next shipment of the rolled group is forced with the boost.
+   - You are paid a random cash reward between 2,000 and 12,000 RU, rounded to the nearest 100, once. If the boost cannot be applied yet (for example, the trader already has a reservation), the route stays open and the boost is retried about once per game hour, for up to 72 attempts. The success message is sent only once the boost is applied. No morning reminder is sent while the boost is pending.
 3. If the time limit runs out or the task is dropped (noticed within about 5 seconds), the trader's stock is limited for the set time.
 
 **Morning reminders**
