@@ -10,6 +10,14 @@ op = {
 			{ id = "quest_cooldown_hours", type = "track", val = 2, min = 0, max = 168, step = 1, def = 24 },
 			{ id = "morning_reminders", type = "check", val = 1, def = true },
 		}},
+		{ id = "tq_rescue", sh = true, gr = {
+			{ id = "enable_rescue", type = "check", val = 1, def = true },
+			{ id = "rescue_chance", type = "track", val = 2, min = 0, max = 100, step = 1, def = 10 },
+			{ id = "outcome_alive_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 50 },
+			{ id = "outcome_dead_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 45 },
+			{ id = "outcome_stash_percent", type = "track", val = 2, min = 0, max = 100, step = 1, def = 5 },
+			{ id = "rescue_time_limit_hours", type = "track", val = 2, min = 1, max = 168, step = 1, def = 48 },
+		}},
 		{ id = "tq_route", sh = true, gr = {
 			{ id = "enable_route", type = "check", val = 1, def = true },
 			{ id = "route_chance", type = "track", val = 2, min = 0, max = 100, step = 1, def = 5 },
@@ -23,7 +31,7 @@ op = {
 }
 
 ---MCM engine callback: returns the options table that describes the menu, nested under the shared Traders of the Zone menu.
----@return table options_table the global op table with the two pages
+---@return table options_table the global op table with the three pages
 ---@return string collection_id MCM collection the menu is grouped under
 function on_mcm_load()
 	return op, "traders_of_the_zone"

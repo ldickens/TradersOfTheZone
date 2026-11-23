@@ -5,7 +5,7 @@ A trader overhaul for STALKER Anomaly with GAMMA. It has four parts:
 - **Restocks:** each trader restocks on its own timer or delivery schedule, by region.
 - **Stock (Trader Customizer):** trims trader stock after each restock, adds shipments, post-storm shortages, trader contacts and dynamic depletion between restocks.
 - **Trader Stashes:** personal stashes kept by certain traders, a courier that ships items between your trader stashes, and theft from the stashes you fill.
-- **Quests:** a route-clearing quest that comes out of the trader system.
+- **Quests:** a courier rescue and a route-clearing quest that come out of the trader system.
 
 ## Requirements
 
@@ -15,6 +15,7 @@ A trader overhaul for STALKER Anomaly with GAMMA. It has four parts:
 - **DXML** (dxml_core). Needed for the stash and courier dialogues. Without DXML, no stash or courier dialogue is attached, so trader stashes can't be opened, bought or upgraded and the courier can't be unlocked. The log says so. For the Stock part, DXML is optional: without it, a trader becomes a contact on the first trade with them instead of through dialogue.
 - **Mags** (optional): the Mags group of the Stock part is active only when the `magazines` and `magazine_binder` scripts exist. Without them the group is off.
 - **GAMMA storm managers** (optional, for the post-storm shortage): storm detection uses the GAMMA surge and psi storm managers. Their signals are read through the `actor_on_interaction` callback and `on_before_surge`. If those signals are missed, the mod also polls the managers and ends the storm once both report that it is over. Without the managers no storm is seen, so the post-storm shortage never applies. Shipments and the stock trimming do not need them.
+- **Ellion's TraderRequests** (optional, for the courier rescue quest). It is a separate mod. Without it the courier rescue is disabled and the log says so.
 - **Ellion Courier Payments** (optional). When it is installed, its delivery packages can't be moved into a courier shipment.
 
 ## Installation
@@ -30,7 +31,8 @@ All options are in MCM under **Traders of the Zone**, with the sub-menus **Resto
 ## Compatibility
 
 - Do not run it together with other trader-stock trimmers (for example Trader Destockifier), because both would trim the same restock.
-- The Quests part adds listeners to the Stock part, and does not replace any of its functions.
+- The Quests part adds listeners to Ellion's TraderRequests and to the Stock part, and does not replace any of their functions.
+- A rescue stash uses a random free treasure cache box on the actor's level (from base Anomaly's treasure manager). Other mods that also place items in those boxes can share them with the courier rescue.
 - Hideout Furniture: the workshop storage is at risk from stash depletion by default, and stashes placed with Hideout Furniture are at risk by default. Both have an option on the Stashes page.
 - Ellion Courier Payments: its delivery packages can't be moved into a courier shipment. A package that Courier Payments registers with `track_stash` can be stolen from a stash (see the Trader Stashes Modding API).
 
@@ -1018,25 +1020,33 @@ end
 
 ## Quests
 
-A quest that comes out of the trader system. A route quest can start when a trader's shipment roll is missed.
+Two quests that come out of the trader system. A courier rescue starts when a part search at a trader fails. A route quest can start when a trader's shipment roll is missed. Each has its own switch.
 
 ### Features
 
+- **Courier rescue.** When Ellion's TraderRequests fails to find a part for an order, a chance roll can start a rescue. The part is held for the quest. Captors kidnap the courier at a nearby smart terrain, and a task sends the actor to free him. The courier can come back alive and is escorted to the trader, come back dead, or hand over a stash with the part marked on the map. It needs Ellion's TraderRequests; without it the courier rescue is disabled and the log says so.
 - **Clear the route.** When the Stock part misses a shipment roll, a chance roll (5% by default) can start a quest. A hostile squad of stalkers or mutants is placed at a nearby smart terrain. Clearing it in time forces the next shipment of the same group with a boost. Failing it limits that trader's stock for a while. Clearing the route also pays you a random cash reward between 2,000 and 12,000 RU, rounded to the nearest 100. The reward is paid once, and the next shipment of the same group is still forced with the boost.
 - **Morning reminders.** While a quest runs, its trader sends one PDA message each morning around 07:00.
-- **One route quest at a time**, with a cooldown after a quest starts.
+- **One quest of each kind at a time**, with a shared cooldown after any quest starts.
 - Settings in MCM. Without MCM the defaults are used. If an MCM read fails, the defaults are used for the failed options and one `~` warning line is logged.
 
 ### Options (MCM, Quests)
 
-The Quests sub-menu has two pages.
+The Quests sub-menu has three pages.
 
 **General**
 
 - Enable trader quests: master switch. Off means no new quests start and limited stock is not applied.
 - Debug logging: prints `[TraderQuests]` trace lines.
-- Cooldown after a quest starts (hours), default 24.
+- Cooldown after a quest starts (hours), default 24. Shared by both quests.
 - Morning reminders, default on. See "Morning reminders" below.
+
+**Courier rescue**
+
+- Enable courier rescue, default on.
+- Rescue chance per failed part (%), default 10.
+- Outcome weights: courier alive (50), courier dead (45), stash (5). They are relative weights and need not add up to 100.
+- Rescue time limit (hours), default 48. It applies until the courier is freed. The escort has no limit.
 
 **Clear the route**
 
@@ -1047,7 +1057,17 @@ The Quests sub-menu has two pages.
 - Boost of the forced shipment (%), default 300.
 - Limited stock amount (%), default 50, and limited stock time (hours), default 72.
 
-### How the quest plays
+### How the quests play
+
+**Courier rescue**
+
+1. A part search fails at TraderRequests and the rescue chance hits. The part is put on hold, so it is not offered elsewhere while the quest runs.
+2. The outcome is picked from the weights. Captors and the courier are spawned at a smart terrain on or near the trader's level, away from the actor. The task is given, and the trader tells you the courier was kidnapped and names the part.
+3. Captors are hostile to the actor. The courier is registered as a hostage, so the captors ignore him and he stays put.
+4. Alive: once the captors are gone and you are within 30 m of the courier, he joins you as a companion. Bring him within 10 m of the trader to finish. If he dies first, the quest fails.
+5. Dead: he is killed the first time he is online. Once the captors are gone and you are within 5 m of the body, the quest fails.
+6. Stash: once the captors are gone and you are within 30 m of the courier, he thanks you and says where the part is. A stash box is placed on your level and marked on the map. The part is inside it, and the quest completes.
+7. Any failure (time limit, a death, the task dropped in the PDA, or the trader's order gone) resolves the part as lost. There is no refund. A task dropped in the PDA is noticed within about 5 seconds. When the quest is lost, a courier who is still alive and out of your sight is removed from the world.
 
 **Clear the route**
 
@@ -1058,13 +1078,15 @@ The Quests sub-menu has two pages.
 
 **Morning reminders**
 
-- While a route quest runs, its trader sends one PDA message each game morning, around 07:00.
+- While a courier rescue or a route quest runs, its trader sends one PDA message each game morning, around 07:00.
 - It is sent once per game day. If you sleep through 07:00, you get one reminder when you wake up, and skipped days do not add up.
-- No reminder is sent on the day a quest starts.
+- No reminder is sent on the day a quest starts, and none while the courier is being escorted.
 - The reminders stop when the quest ends.
 
 ### Known limitations
 
+- The courier has no captive animation.
+- The courier's name is random.
 - Enemy difficulty is not scaled.
 - Limited stock is applied only when a trader restocks or when you open trade with them. It does not take effect immediately.
 
@@ -1072,9 +1094,10 @@ The Quests sub-menu has two pages.
 
 The Quests part adds no hooks of its own. These read-only functions are available in the `trader_quests` module table:
 
+- `trader_quests.is_rescue_active()`: true while a courier rescue is running.
 - `trader_quests.is_route_active()`: true while a route quest is running.
 - `trader_quests.is_limited_stock_active(trader_id)`: true while the trader's stock is limited.
-- `trader_quests.get_setting(setting_id)`: the current value of an option, for example `"route_chance"`.
+- `trader_quests.get_setting(setting_id)`: the current value of an option, for example `"rescue_chance"`.
 - `trader_quests.get_game_day_key()`: the current game day as one integer, year * 10000 + month * 100 + day.
 - `trader_quests.is_character_alive(character_id)`: true while the character with that game object id is alive in the simulation.
 
@@ -1108,4 +1131,5 @@ Each part logs with its own prefix:
 
 - The resupply time format, restock detection and trader-type logic are adapted from artifax's trader_autoinject. The restock timing check is ported from artifax's Arrival.
 - The restock window follows Demonized's Trader Destockifier, and the stock trimming ideas were sparked by Demonized's Trader Destockifier (v9).
-- The route quest's squad handling is ported from base Anomaly's `tasks_clear_map.script` and `tasks_assault.script`. The smart terrain blacklist is from base Anomaly's `tasks_assault.script`.
+- Ellion's TraderRequests provides the order hooks the courier rescue uses.
+- The captive and companion handling is ported from base Anomaly's `axr_companions.script`, `tasks_agent_rescue.script` and `xr_combat_ignore.script`. The smart terrain blacklist is from base Anomaly's `tasks_assault.script`.
