@@ -25,6 +25,7 @@ local GROUP_ORDER = {
 	"weapon_parts",
 	"armor_parts",
 	"crafting_materials",
+	"misc",
 	"mags",
 }
 local GROUP_SET, TYPES_KEY, QTY_KEY = {}, {}, {}
@@ -111,6 +112,8 @@ local TYPE_NAME = {
 ---@field armor_parts_quantity number
 ---@field crafting_materials_types number
 ---@field crafting_materials_quantity number
+---@field misc_types number
+---@field misc_quantity number
 ---@field mags_types number
 ---@field mags_quantity number
 
@@ -909,9 +912,19 @@ function get_settings()
 	return settings
 end
 
+--- Returns true when Fillable Canteens (refillable flasks) is installed.
+---@return boolean found True when haruka_fill or empty_canteen is present
+local function has_refillable_flasks()
+	return rawget(_G, "haruka_fill") ~= nil or (ini_sys ~= nil and ini_sys:section_exist("empty_canteen"))
+end
+
 --- Engine entry point: registers the settings callbacks and installs the restock hook.
 ---@return nil
 function on_game_start()
+	if not has_refillable_flasks() then
+		lists.global.mineral_water = 100
+		lists.global.water_drink = 100
+	end
 	RegisterScriptCallback("actor_on_first_update", on_option_change)
 	RegisterScriptCallback("on_option_change", on_option_change)
 	trader_customizer_hooks.install_restock_hook()
