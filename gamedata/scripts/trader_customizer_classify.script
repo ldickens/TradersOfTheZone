@@ -9,7 +9,7 @@ local EXPLOSIVE_SET =
 	{ G_F1 = true, G_F1_S = true, G_RGD5 = true, G_RGD5_S = true, S_M209 = true, S_VOG25 = true, S_OG7B = true }
 local HANDGUN_SET = { w_pistol = true, WP_HPSA = true, WP_PM = true, WP_USP45 = true }
 local FOOD_KIND = { i_drink = true, i_food = true, i_mutant_cooked = true }
-local REPAIR_KIND = { i_repair = true, i_tool = true, i_kit = true }
+local REPAIR_KIND = { i_repair = "repair", i_tool = "repair_tools", i_kit = "repair" }
 local REPAIR_IGNORE = { bolts_pack = true, box_matches = true, matches = true, charcoal = true }
 local ATTACH_IGNORE = { bolt = true, bolt_bullet = true }
 local BELT_KIND = "i_attach"
@@ -158,7 +158,7 @@ function classify(item, section)
 		elseif item_kind == "i_medical" then
 			group_key = "medical"
 		elseif REPAIR_KIND[item_kind] and not REPAIR_IGNORE[section] then
-			group_key = "repair"
+			group_key = REPAIR_KIND[item_kind]
 		elseif item_kind == "i_part" then
 			local lower_section = string.lower(section)
 			if trader_customizer_utils.has_prefix(lower_section, "prt_w_") then
@@ -168,6 +168,8 @@ function classify(item, section)
 			else
 				group_key = "crafting_materials"
 			end
+		elseif item_kind == "i_misc" then
+			group_key = "misc"
 		else
 			group_key = false
 		end

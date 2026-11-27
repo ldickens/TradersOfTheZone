@@ -113,7 +113,10 @@
 		<text>Medical items</text>
 	</string>
 	<string id="ui_mcm_trader_customizer_grp_repair">
-		<text>Repair items</text>
+		<text>Repair kits</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_repair_tools">
+		<text>Tools</text>
 	</string>
 	<string id="ui_mcm_trader_customizer_grp_weapon_parts">
 		<text>Weapon Parts</text>
@@ -123,6 +126,9 @@
 	</string>
 	<string id="ui_mcm_trader_customizer_grp_crafting_materials">
 		<text>Crafting Materials</text>
+	</string>
+	<string id="ui_mcm_trader_customizer_grp_misc">
+		<text>Misc Items</text>
 	</string>
 	<string id="ui_mcm_trader_customizer_grp_mags">
 		<text>Magazines (Mags Redux)</text>
@@ -300,12 +306,24 @@
 		<text>Types %</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_repair_types_desc">
-		<text>Repair kits, tools and upgrade kits. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+		<text>Repair kits and upgrade kits. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_repair_quantity">
 		<text>Quantity %</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_repair_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_repair_tools_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_repair_tools_types_desc">
+		<text>Tools. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_repair_tools_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_repair_tools_quantity_desc">
 		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_weapon_parts_types">
@@ -342,6 +360,18 @@
 		<text>Quantity %</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_crafting_materials_quantity_desc">
+		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_misc_types">
+		<text>Types %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_misc_types_desc">
+		<text>Misc items (item kind i_misc). Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_misc_quantity">
+		<text>Quantity %</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_misc_quantity_desc">
 		<text>Share of copies kept for each item type in this group that survives the types cut. -5 = use the Master quantity keep % from the General page.</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_mags_types">
@@ -489,6 +519,12 @@
 		<text>Crafting materials rate (%)</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_crafting_materials_rate_desc">
+		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_misc_rate">
+		<text>Misc items rate (%)</text>
+	</string>
+	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_misc_rate_desc">
 		<text>Chance per tick that one copy of an item in this group is bought. 0 = never, 100 = every tick. Scaled by the rate multiplier.</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_depletion_explosives_rate">

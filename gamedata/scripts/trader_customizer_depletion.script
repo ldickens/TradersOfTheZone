@@ -43,9 +43,11 @@ local DEPLETION_GROUP_SET = {
 	food = true,
 	medical = true,
 	repair = true,
+	repair_tools = true,
 	weapon_parts = true,
 	armor_parts = true,
 	crafting_materials = true,
+	misc = true,
 	mags = true,
 	ungrouped = true,
 }
@@ -55,6 +57,7 @@ local RATE_KEY = {}
 for group_key in pairs(DEPLETION_GROUP_SET) do
 	RATE_KEY[group_key] = group_key .. "_rate"
 end
+RATE_KEY.repair_tools = "repair_rate"
 
 -- MCM options that live on the tc_general page of the main mod (every other option is tc_depletion)
 local MAIN_GENERAL_KEY_SET = { enable = true, debug_mode = true }
@@ -67,7 +70,7 @@ local MAIN_GENERAL_KEY_SET = { enable = true, debug_mode = true }
 	group_rate_override: group key -> percent chance per tick (0-100). Wins over the MCM <group>_rate
 	option when set. Group keys: "guns", "handguns", "knives", "attachments", "explosives", "ammo_basic",
 	"ammo_ap", "ammo_special", "outfits", "helmets", "backpacks", "belt", "food", "medical", "repair",
-	"weapon_parts", "armor_parts", "crafting_materials", "mags", "ungrouped". rate_multiplier still scales the value.
+	"weapon_parts", "armor_parts", "crafting_materials", "misc", "mags", "ungrouped". rate_multiplier still scales the value.
 
 	Items the trader_customizer lists keep at 100% are immune and never depleted.
 
@@ -216,6 +219,7 @@ trader_keys = {
 ---@field weapon_parts_rate number 0-100, % chance per tick (MCM "weapon_parts_rate")
 ---@field armor_parts_rate number 0-100, % chance per tick (MCM "armor_parts_rate")
 ---@field crafting_materials_rate number 0-100, % chance per tick (MCM "crafting_materials_rate")
+---@field misc_rate number 0-100, % chance per tick (MCM "misc_rate")
 ---@field mags_rate number 0-100, % chance per tick (MCM "mags_rate")
 ---@field ungrouped_rate number 0-100, % chance per tick (MCM "ungrouped_rate")
 
