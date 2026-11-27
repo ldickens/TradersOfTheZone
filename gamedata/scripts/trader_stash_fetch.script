@@ -1,0 +1,337 @@
+---An item of the fetch section stored in a usable trader bank box.
+---@class TraderStashFetchStashItem
+---@field item_id integer id of the stored item
+---@field box_id integer id of the bank box that holds the item
+---@field unit_count integer units the item counts for: remaining uses for a multiuse item, otherwise 1
+
+---Short-lived stash count of one section.
+---@class TraderStashFetchCountCacheEntry
+---@field time_ms number time_global value in milliseconds when the count was taken
+---@field unit_count integer units of the section stored in the usable trader bank boxes
+
+local LOG_PREFIX = "[TraderStashFetch] "
+local BANKING_MODULE_NAME = "ellion_trader_banking"
+local STASH_COUNT_CACHE_TTL_MS = 1000
+
+local excluded_story_task_ids = {
+	esc_2_12_stalker_nimble_task_1 = true,
+	jup_b220_trapper_task_3 = true,
+}
+
+local quest_section_cache = {}
+local multiuse_section_cache = {}
+---@type table<string, TraderStashFetchCountCacheEntry>
+local stash_count_cache = {}
+local hooks_installed = false
+
+---Prints one log line with the mod prefix. The message is built here with string.format inside pcall, then printf gets it with no extra args.
+---@param level_symbol string|nil "~" for warnings and fallbacks, "!" for errors, nil for plain info
+---@param format_text string format string of the message, with %s placeholders only
+---@param ... any values for the placeholders of format_text
+---@return nil
+local function log_line(level_symbol, format_text, ...)
+	local format_ok, message_text = pcall(string.format, format_text, ...)
+	if not format_ok then
+		message_text = tostring(format_text)
+	end
+	local line_prefix = LOG_PREFIX
+	if level_symbol then
+		line_prefix = level_symbol .. " " .. line_prefix
+	end
+	printf(line_prefix .. message_text)
+end
+
+---Packs all values with their count, so nil values are kept.
+---@param ... any values to pack
+---@return table packed_values the values at 1 to n, with n the count
+local function pack_values(...)
+	return { n = select("#", ...), ... }
+end
+
+---Returns the trader banking module when it is loaded, soft-detected through the global table.
+---@return table|nil banking_module the ellion_trader_banking module, nil when it is missing
+local function get_banking_module()
+	local banking_module = rawget(_G, BANKING_MODULE_NAME)
+	if type(banking_module) ~= "table" then
+		return nil
+	end
+	return banking_module
+end
+
+---Returns true when an item section is a quest item. Cached per section, negative results included.
+---@param item_section string section name of the item
+---@return boolean is_quest true when the item is a quest item
+local function is_quest_section(item_section)
+	local cached_value = quest_section_cache[item_section]
+	if cached_value == nil then
+		cached_value = SYS_GetParam(1, item_section, "quest_item") == true
+		quest_section_cache[item_section] = cached_value
+	end
+	return cached_value
+end
+
+---Returns true when an item section has uses. Cached per section, negative results included.
+---@param item_section string section name of the item
+---@return boolean is_multiuse true when the item counts its remaining uses
+local function is_multiuse_section(item_section)
+	local cached_value = multiuse_section_cache[item_section]
+	if cached_value == nil then
+		cached_value = IsItem("multiuse", item_section) and true or false
+		multiuse_section_cache[item_section] = cached_value
+	end
+	return cached_value
+end
+
+---Returns how many units an item counts for, with the rule of utils_item.get_amount mode 1: remaining uses for a multiuse item, otherwise 1.
+---@param item_object game_object the item
+---@param item_section string section name of the item
+---@return integer unit_count units the item counts for
+local function get_item_unit_count(item_object, item_section)
+	if is_multiuse_section(item_section) then
+		return item_object:get_remaining_uses()
+	end
+	return 1
+end
+
+---Returns the ids of the bank boxes that fetch tasks may use: the bank is owned, its trader is alive and the box exists and is online. Never creates a box.
+---@param banking_module table the ellion_trader_banking module
+---@return integer[] box_ids ids of the usable bank boxes, empty when none
+local function get_usable_box_ids(banking_module)
+	local box_ids = {}
+	if type(banking_module.bank_traders) ~= "table" then
+		return box_ids
+	end
+	for trader_id in pairs(banking_module.bank_traders) do
+		if banking_module.is_bank_owned(trader_id) and banking_module.is_bank_trader_alive(trader_id) == true then
+			local box_id = banking_module.get_bank_box_id(trader_id, false)
+			if box_id and level.object_by_id(box_id) then
+				box_ids[#box_ids + 1] = box_id
+			end
+		end
+	end
+	return box_ids
+end
+
+---Collects the items of a section stored in the usable trader bank boxes. Only collects: nothing is moved. Quest item sections give an empty list.
+---@param fetch_section string section name of the fetch item
+---@return TraderStashFetchStashItem[] stash_items the stored items of the section
+local function collect_stash_items(fetch_section)
+	local stash_items = {}
+	local banking_module = get_banking_module()
+	if not banking_module or not db.actor or is_quest_section(fetch_section) then
+		return stash_items
+	end
+	for _, box_id in ipairs(get_usable_box_ids(banking_module)) do
+		local box_object = level.object_by_id(box_id)
+		if box_object then
+			---Adds one stored item of the fetch section to the list.
+			---@param box_owner game_object the box, passed by iterate_inventory_box
+			---@param stored_item game_object an item stored in the box
+			---@return nil
+			local function collect_stored_item(box_owner, stored_item)
+				if stored_item:section() == fetch_section then
+					stash_items[#stash_items + 1] = {
+						item_id = stored_item:id(),
+						box_id = box_id,
+						unit_count = get_item_unit_count(stored_item, fetch_section),
+					}
+				end
+			end
+			box_object:iterate_inventory_box(collect_stored_item)
+		end
+	end
+	return stash_items
+end
+
+---Returns the units of a section stored in the usable trader bank boxes, reusing a short-lived cache across rapid status checks.
+---@param fetch_section string section name of the fetch item
+---@return integer unit_count units of the section in the trader bank boxes
+local function count_stash_units(fetch_section)
+	local now_ms = time_global()
+	local cached_entry = stash_count_cache[fetch_section]
+	if cached_entry and now_ms >= cached_entry.time_ms and (now_ms - cached_entry.time_ms) < STASH_COUNT_CACHE_TTL_MS then
+		return cached_entry.unit_count
+	end
+	local unit_count = 0
+	for _, stash_item in ipairs(collect_stash_items(fetch_section)) do
+		unit_count = unit_count + stash_item.unit_count
+	end
+	stash_count_cache[fetch_section] = { time_ms = now_ms, unit_count = unit_count }
+	return unit_count
+end
+
+---Returns the units of a section the actor carries, with the rule of utils_item.get_amount mode 1.
+---@param fetch_section string section name of the fetch item
+---@return integer unit_count units of the section in the actor's inventory
+local function count_actor_units(fetch_section)
+	return utils_item.get_amount(db.actor, fetch_section, 1)
+end
+
+---Returns the units of a section the actor carries plus the units stored in the usable trader bank boxes. Quest item sections count the actor only.
+---@param fetch_section string section name of the fetch item
+---@return integer unit_count units of the section on the actor and in the trader bank boxes
+local function count_fetch_units(fetch_section)
+	local actor_units = count_actor_units(fetch_section)
+	if is_quest_section(fetch_section) then
+		return actor_units
+	end
+	return actor_units + count_stash_units(fetch_section)
+end
+
+---Sets the fetch task to its return stage when the actor's items plus the trader stash items reach the saved fetch count.
+---@param task_object table the task passed to the status functor
+---@param task_id string id of the task
+---@return nil
+local function apply_stash_status(task_object, task_id)
+	if type(task_object) ~= "table" or task_object.stage == 1 or not db.actor or not task_id then
+		return
+	end
+	local fetch_section = load_var(db.actor, task_id .. "_fetch")
+	local required_count = tonumber(load_var(db.actor, task_id .. "_fetch_count"))
+	if not fetch_section or not required_count then
+		return
+	end
+	if is_quest_section(fetch_section) then
+		return
+	end
+	if count_fetch_units(fetch_section) >= required_count then
+		task_object.stage = 1
+	end
+end
+
+---Moves one item from a bank box to the actor. The objects are fetched fresh.
+---@param item_id integer id of the item to move
+---@param box_id integer id of the bank box the item leaves
+---@return boolean is_moved true when the transfer ran
+local function move_item_to_actor(item_id, box_id)
+	local box_object = level.object_by_id(box_id)
+	local item_object = level.object_by_id(item_id)
+	if not box_object or not item_object or not db.actor then
+		return false
+	end
+	box_object:transfer_item(item_object, db.actor)
+	return true
+end
+
+---Moves items of a section from the usable trader bank boxes to the actor until the actor holds the required units. Quest items are never moved.
+---@param fetch_section string section name of the fetch item
+---@param required_count integer units the fetch task needs
+---@return nil
+local function pull_stash_items_to_actor(fetch_section, required_count)
+	if not db.actor or is_quest_section(fetch_section) then
+		return
+	end
+	local shortfall = required_count - count_actor_units(fetch_section)
+	if shortfall <= 0 then
+		return
+	end
+	for _, stash_item in ipairs(collect_stash_items(fetch_section)) do
+		if shortfall <= 0 then
+			break
+		end
+		if move_item_to_actor(stash_item.item_id, stash_item.box_id) then
+			shortfall = shortfall - stash_item.unit_count
+		else
+			log_line("!", "item %s of %s could not move out of box %s, an object is not loaded", tostring(stash_item.item_id), tostring(fetch_section), tostring(stash_item.box_id))
+		end
+	end
+	stash_count_cache[fetch_section] = nil
+	if shortfall > 0 then
+		log_line("~", "trader stashes are %s short of %s for the fetch task", tostring(shortfall), tostring(fetch_section))
+	end
+end
+
+---Reads the fetch section and required amount from the parameters of a fetch effect and moves the missing items from the trader stashes to the actor.
+---@param parameter_list table|nil parameters of the effect: the fetch var name at 1, then the amount or the reward multiplier at 2
+---@param uses_amount_parameter boolean true when parameter 2 is the amount to remove
+---@return nil
+local function prepare_reward(parameter_list, uses_amount_parameter)
+	if type(parameter_list) ~= "table" or not parameter_list[1] or not db.actor then
+		return
+	end
+	local fetch_var_name = parameter_list[1]
+	local fetch_section = load_var(db.actor, fetch_var_name)
+	if not fetch_section then
+		return
+	end
+	local required_count = uses_amount_parameter and tonumber(parameter_list[2]) or nil
+	required_count = required_count or tonumber(load_var(db.actor, fetch_var_name .. "_count")) or 1
+	pull_stash_items_to_actor(fetch_section, required_count)
+end
+
+---Builds the wrapper of a fetch reward effect: it moves the missing items from the trader stashes to the actor, then calls the original once with the same args.
+---@param original_function function the effect that is wrapped
+---@param effect_name string name of the effect, for the log
+---@param uses_amount_parameter boolean true when parameter 2 of the effect is the amount to remove
+---@return function reward_wrapper the wrapper that replaces the effect
+local function create_reward_wrapper(original_function, effect_name, uses_amount_parameter)
+	---Moves the missing fetch items from the trader stashes to the actor, then calls the original effect once and returns its results.
+	---@param ... any arguments of the effect: actor, npc and the parameter list
+	---@return any ... the return values of the original effect
+	local function reward_wrapper(...)
+		local parameter_list = select(3, ...)
+		local prepare_ok, prepare_error = pcall(prepare_reward, parameter_list, uses_amount_parameter)
+		if not prepare_ok then
+			log_line("!", "moving fetch items from trader stashes for %s failed: %s", tostring(effect_name), tostring(prepare_error))
+		end
+		return original_function(...)
+	end
+	return reward_wrapper
+end
+
+---Wraps the fetch status functor and the fetch reward effects. Skips with a warning when the banking module or a vanilla function is missing.
+---@return nil
+local function install_fetch_hooks()
+	if not get_banking_module() then
+		log_line("~", "%s is not loaded, trader stash search for fetch tasks is off", BANKING_MODULE_NAME)
+		return
+	end
+	local original_actor_has_fetch_item = task_status_functor and task_status_functor.actor_has_fetch_item
+	local original_fetch_reward_and_remove = xr_effects and xr_effects.fetch_reward_and_remove
+	if type(original_actor_has_fetch_item) ~= "function" then
+		log_line("~", "task_status_functor.actor_has_fetch_item is missing, trader stash search for fetch tasks is off")
+		return
+	end
+	if type(original_fetch_reward_and_remove) ~= "function" then
+		log_line("~", "xr_effects.fetch_reward_and_remove is missing, trader stash search for fetch tasks is off")
+		return
+	end
+	local original_remove_fetch_item = xr_effects.remove_fetch_item
+
+	---Calls the original fetch status functor once with the same args, then sets the return stage when the trader stashes make up the fetch count.
+	---@param ... any arguments of the status functor: the task and the task id
+	---@return any ... the return values of the original status functor
+	local function stash_status_wrapper(...)
+		local task_object, task_id = ...
+		local original_results = pack_values(original_actor_has_fetch_item(...))
+		if task_id and excluded_story_task_ids[task_id] then
+			return unpack(original_results, 1, original_results.n)
+		end
+		local apply_ok, apply_error = pcall(apply_stash_status, task_object, task_id)
+		if not apply_ok then
+			log_line("!", "trader stash check of fetch task %s failed: %s", tostring(task_id), tostring(apply_error))
+		end
+		return unpack(original_results, 1, original_results.n)
+	end
+
+	task_status_functor.actor_has_fetch_item = stash_status_wrapper
+	xr_effects.fetch_reward_and_remove = create_reward_wrapper(original_fetch_reward_and_remove, "fetch_reward_and_remove", false)
+	if type(original_remove_fetch_item) == "function" then
+		xr_effects.remove_fetch_item = create_reward_wrapper(original_remove_fetch_item, "remove_fetch_item", true)
+	else
+		log_line("~", "xr_effects.remove_fetch_item is missing, only fetch_reward_and_remove takes items from trader stashes")
+	end
+end
+
+---Engine entry point. Installs the fetch task hooks once.
+---@return nil
+function on_game_start()
+	if hooks_installed then
+		return
+	end
+	hooks_installed = true
+	local install_ok, install_error = pcall(install_fetch_hooks)
+	if not install_ok then
+		log_line("!", "installing the fetch task hooks failed: %s", tostring(install_error))
+	end
+end
