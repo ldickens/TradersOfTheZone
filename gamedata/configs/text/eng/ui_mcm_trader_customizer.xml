@@ -192,7 +192,7 @@
 		<text>Types %</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_basic_types_desc">
-		<text>Ammo for most weapons: FMJ, buckshot, hollow point and similar rounds. Damaged (_bad and _verybad) boxes share their round's tier. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched. Whitelisted pistol and shotgun rounds (9x18 FMJ/PMM, 9x19 FMJ/PBP, .45 FMJ, basic buckshot and slugs) are never removed completely, but their quantity is still trimmed.</text>
+		<text>Ammo for most weapons: FMJ, buckshot, hollow point and similar rounds. Damaged (_bad and _verybad) boxes share their round's tier. Share of distinct item types in this group the trader keeps on each restock. -5 = leave this group untouched.</text>
 	</string>
 	<string id="ui_mcm_traders_of_the_zone_trader_customizer_tc_groups_ammo_basic_quantity">
 		<text>Quantity %</text>

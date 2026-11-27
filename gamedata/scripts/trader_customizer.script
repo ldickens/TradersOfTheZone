@@ -242,6 +242,7 @@ classify_override = {}
 
 --[[
 	ammo_whitelist: set of lower-case base ammo sections (without _bad or _verybad), value true.
+	Empty by default. Modders add base round names to protect them.
 	Whitelisted ammo is in the ammo_basic group but is never removed entirely by the group filters:
 	the types stage always keeps it, and the quantity stage still trims its copies (at least 1 stays).
 	Depletion keeps at least one copy of it (a reserve_floor entry for the exact section overrides that).
@@ -254,26 +255,19 @@ classify_override = {}
 	  trader_customizer.ammo_whitelist["ammo_5.45x39_fmj"] = true
 	  trader_customizer.ammo_whitelist["ammo_12x70_buck"] = nil
 ]]
-ammo_whitelist = {
-	ammo_9x18_fmj = true,
-	ammo_9x18_pmm = true,
-	ammo_9x19_fmj = true,
-	ammo_9x19_pbp = true,
-	["ammo_11.43x23_fmj"] = true,
-	ammo_12x70_buck = true,
-	ammo_12x76_zhekan = true,
-	ammo_20x70_buck = true,
-	ammo_23x75_shrapnel = true,
-}
+ammo_whitelist = {}
 
 --[[
 	before_trim_modifiers: array of functions fun(trim_context) -> TraderCustomizerTrimModifier|nil.
 	Called once per trim, before any group is decided. trim_context has the trader id, label,
-	type, total and the unlisted pool counts per group (only groups present in the pool).
+	type, total, groups (the unlisted pool counts per group, only groups present in the pool) and
+	candidate_groups (listed plus unlisted counts per active group with stock, used for shipment candidacy).
 	A returned table can set global (multiplier for all groups) and groups (per group key).
 	1 = unchanged, 0 = keep nothing, negative values count as 0, values above 1 are allowed
 	and still capped by the 0-1 keep fraction. Non-table returns are ignored. Errors are logged.
-	The multiplier scales the types fraction and the quantity fraction of each group.
+	The multiplier scales the types fraction and the quantity fraction of each group's unlisted stock.
+	For the shipped group (keep_all_types_groups) it also spawns extra copies of the kept listed items.
+	Listed items of other groups are never boosted.
 
 	after_trim_listeners: array of functions fun(trim_result). Called once per trim after the
 	items are released. trim_result holds ids, numbers and strings only (no game objects).

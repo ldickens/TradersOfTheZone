@@ -81,9 +81,6 @@ local MAIN_GENERAL_KEY_SET = { enable = true, debug_mode = true }
 reserve_floor = {
 	bandage = 3,
 	medkit = 2,
-	ammo_12x70_buck = 1,
-	ammo_9x18_fmj = 1,
-	ammo_9x19_fmj = 1,
 }
 
 group_rate_override = {}
