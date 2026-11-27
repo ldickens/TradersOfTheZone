@@ -100,7 +100,7 @@ function resolve_trader_region(trader_id)
 	if level_region and shorter_restocks_utils.REGION_SETTING_KEYS[level_region] then
 		return level_region
 	end
-	if not unknown_level_warned[trader_id] then
+	if level_name ~= nil and not unknown_level_warned[trader_id] then
 		unknown_level_warned[trader_id] = true
 		shorter_restocks_utils.log_line(
 			"~ [ShorterRestocks] %s has no region for level %s; using unknown_region %s",
