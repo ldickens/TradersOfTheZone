@@ -219,12 +219,13 @@ end
 ---@field trader_type string|nil Trader type name, nil when unnamed
 ---@field total number Total number of items in the trader inventory before the trim
 ---@field groups table<string, {distinct:number, copies:number}> Unlisted pool counts before the trim, only for groups present in the pool
+---@field candidate_groups table<string, TraderCustomizerCandidateCounts> Shipment candidate counts (listed and unlisted stock) of active groups with stock
 
 -- ----------------------------------------------------------------------
 -- Trim modifier helpers (extension API, see before_trim_modifiers above)
 -- ----------------------------------------------------------------------
 --- Builds the TraderCustomizerTrimContext passed to before_trim_modifiers.
----@param stock_snapshot StockSnapshot Snapshot from collect_stock (pool is read only)
+---@param stock_snapshot StockSnapshot Snapshot from collect_stock (pool and candidate_groups are read only)
 ---@param label string Trader label used in log lines
 ---@return TraderCustomizerTrimContext trim_context Ids and counts only
 function build_trim_context(stock_snapshot, label)
@@ -245,6 +246,7 @@ function build_trim_context(stock_snapshot, label)
 		trader_type = stock_snapshot.trader_type,
 		total = stock_snapshot.total,
 		groups = group_counts,
+		candidate_groups = stock_snapshot.candidate_groups or {},
 	}
 end
 

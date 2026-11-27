@@ -127,6 +127,11 @@ local TYPE_NAME = {
 ---@field listed table<string, {group: string|false, ids: integer[]}> Listed sections, keyed by section name
 ---@field pool table<string, table<string, integer[]>> Unlisted items: group key -> section -> item ids
 ---@field merged table<string, number> Merged keep chances: section -> chance (0-100)
+---@field candidate_groups table<string, TraderCustomizerCandidateCounts> Shipment candidate counts per active group with stock
+
+---@class TraderCustomizerCandidateCounts
+---@field distinct integer Distinct sections of the group, listed and unlisted
+---@field copies integer Item copies of the group, listed and unlisted
 
 ---@class TraderCustomizerTrimModifier
 ---@field global number|nil Multiplier for every group (default 1). Negative values count as 0.
@@ -150,6 +155,7 @@ local TYPE_NAME = {
 ---@field empty_count number Empty categories counted for the boost
 ---@field boost_multiplier number Boost applied to the types fractions
 ---@field groups table<string, TraderCustomizerGroupResult> Group key -> result, one entry per active group
+---@field candidate_groups table<string, TraderCustomizerCandidateCounts> Shipment candidate counts before the trim (listed and unlisted stock)
 
 ---@class ResupplyTime
 ---@field Y integer
@@ -383,6 +389,43 @@ local function build_merged(trader_object, trader_type)
 	return merged_chances
 end
 
+--- Counts the shipment candidates of every active group from the listed and unlisted stock of one snapshot.
+---@param active_groups table<string, boolean> Group key -> true when the group is active
+---@param listed table<string, {group: string|false, ids: integer[]}> Listed sections, keyed by section name
+---@param pool table<string, table<string, integer[]>> Unlisted items: group key -> section -> item ids
+---@return table<string, TraderCustomizerCandidateCounts> candidate_groups Counts for active groups with at least one section
+local function build_candidate_groups(active_groups, listed, pool)
+	local candidate_groups = {}
+	--- Adds one section and its copies to the counts of a group.
+	---@param group_key string Group key from GROUP_ORDER
+	---@param copy_count integer Item copies of the section
+	---@return nil
+	local function add_section(group_key, copy_count)
+		local group_counts = candidate_groups[group_key]
+		if not group_counts then
+			group_counts = { distinct = 0, copies = 0 }
+			candidate_groups[group_key] = group_counts
+		end
+		group_counts.distinct = group_counts.distinct + 1
+		group_counts.copies = group_counts.copies + copy_count
+	end
+
+	for _, group_key in ipairs(GROUP_ORDER) do
+		if active_groups[group_key] then
+			for _, section_ids in pairs(pool[group_key]) do
+				add_section(group_key, #section_ids)
+			end
+		end
+	end
+	for _, listed_entry in pairs(listed) do
+		local listed_group_key = listed_entry.group
+		if listed_group_key and active_groups[listed_group_key] then
+			add_section(listed_group_key, #listed_entry.ids)
+		end
+	end
+	return candidate_groups
+end
+
 -- One iterate_inventory pass. Returns a snapshot holding only ids (never userdata).
 --- Walks the trader inventory once and builds a StockSnapshot of ids only.
 ---@param trader_object game_object Live trader
@@ -431,6 +474,7 @@ local function collect_stock(trader_object, trader_type)
 		listed = listed,
 		pool = pool,
 		merged = merged,
+		candidate_groups = build_candidate_groups(active_groups, listed, pool),
 	}
 end
 
@@ -540,12 +584,21 @@ function trim_snapshot(stock_snapshot, label)
 	-- 2b. Trim modifiers (extension API). Pool is unchanged by the lists stage, so the context is exact.
 	local trim_context = trader_customizer_utils.build_trim_context(stock_snapshot, label)
 	local trim_modifiers = {}
+	local keep_all_types_groups = {}
 	for _, before_trim_modifier in ipairs(before_trim_modifiers) do
 		local modifier_succeeded, modifier_result = pcall(before_trim_modifier, trim_context)
 		if not modifier_succeeded then
 			trader_customizer_utils.log_line("! [TraderCustomizer] trim modifier failed: %s", tostring(modifier_result))
 		elseif type(modifier_result) == "table" then
 			trim_modifiers[#trim_modifiers + 1] = modifier_result
+			local modifier_keep_all_groups = modifier_result.keep_all_types_groups
+			if type(modifier_keep_all_groups) == "table" then
+				for keep_all_group_key, keep_all_flag in pairs(modifier_keep_all_groups) do
+					if keep_all_flag then
+						keep_all_types_groups[keep_all_group_key] = true
+					end
+				end
+			end
 		end
 	end
 	local group_modifier_multipliers = {}
@@ -576,12 +629,19 @@ function trim_snapshot(stock_snapshot, label)
 			local distinct_type_count = #section_names
 			local modifier_multiplier = group_modifier_multipliers[group_key]
 			local group_result = group_results[group_key]
-			local effective_fraction = global_fraction * (current_settings[TYPES_KEY[group_key]] / 100) * boost_multiplier * modifier_multiplier
-			if types_deviation_fraction > 0 then
-				effective_fraction = effective_fraction * (1 + (math.random() * 2 - 1) * types_deviation_fraction)
+			local effective_fraction
+			local types_to_keep
+			if keep_all_types_groups[group_key] then
+				effective_fraction = 1
+				types_to_keep = distinct_type_count
+			else
+				effective_fraction = global_fraction * (current_settings[TYPES_KEY[group_key]] / 100) * boost_multiplier * modifier_multiplier
+				if types_deviation_fraction > 0 then
+					effective_fraction = effective_fraction * (1 + (math.random() * 2 - 1) * types_deviation_fraction)
+				end
+				effective_fraction = trader_customizer_utils.clamp01(effective_fraction)
+				types_to_keep = trader_customizer_utils.prob_round(distinct_type_count * effective_fraction)
 			end
-			effective_fraction = trader_customizer_utils.clamp01(effective_fraction)
-			local types_to_keep = trader_customizer_utils.prob_round(distinct_type_count * effective_fraction)
 			group_result.types_total = distinct_type_count
 
 			local keyed_entries = {}
@@ -677,6 +737,29 @@ function trim_snapshot(stock_snapshot, label)
 		end
 	end
 
+	for section, listed_entry in pairs(listed) do
+		local listed_group_key = listed_entry.group
+		local listed_group_result = group_results[listed_group_key]
+		if listed_group_result and keep_all_types_groups[listed_group_key] then
+			local listed_modifier_multiplier = group_modifier_multipliers[listed_group_key]
+			local kept_count = listed_group_result.kept_sections[section] or 0
+			if listed_modifier_multiplier > 1 and kept_count > 0 then
+				local extra_copy_count = trader_customizer_utils.prob_round(kept_count * (listed_modifier_multiplier - 1))
+				for _ = 1, extra_copy_count do
+					copies_to_create[#copies_to_create + 1] = {
+						section = section,
+						trader_id = stock_snapshot.trader_id,
+						group_key = listed_group_key,
+					}
+				end
+				if extra_copy_count > 0 then
+					kept_listed_counts[listed_group_key] = kept_listed_counts[listed_group_key] + extra_copy_count
+					listed_group_result.kept_sections[section] = kept_count + extra_copy_count
+				end
+			end
+		end
+	end
+
 	-- 6. Release (after all decisions; never during iterate_inventory)
 	local removed = 0
 	for i = 1, #ids_to_release do
@@ -723,6 +806,7 @@ function trim_snapshot(stock_snapshot, label)
 		empty_count = empty_group_count,
 		boost_multiplier = boost_multiplier,
 		groups = group_results,
+		candidate_groups = stock_snapshot.candidate_groups,
 	}
 	for _, after_trim_listener in ipairs(after_trim_listeners) do
 		local listener_succeeded, listener_error = pcall(after_trim_listener, trim_result)
@@ -856,6 +940,18 @@ function snapshot_trader(id)
 		return nil, trader_object, "error"
 	end
 	return stock_snapshot, trader_object, nil
+end
+
+--- Counts the shipment candidates of a live trader from its current listed and unlisted stock, the same way a
+--- restock collects it. Changes nothing (public API for other scripts).
+---@param trader_id integer Game object id
+---@return table<string, TraderCustomizerCandidateCounts>|nil candidate_groups Counts per active group with stock, or nil when the trader is not a live, valid trader or collection failed
+function count_shipment_candidates(trader_id)
+	local stock_snapshot = snapshot_trader(trader_id)
+	if not stock_snapshot then
+		return nil
+	end
+	return stock_snapshot.candidate_groups
 end
 
 -- internal: used by trader_customizer_hooks

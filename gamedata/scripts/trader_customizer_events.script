@@ -160,20 +160,24 @@ function get_category_display_name(group_key)
 	return translated_text
 end
 
+local SHIPMENT_EXCLUDED_GROUP_KEYS = { repair_tools = true }
+
 --- Picks the group that gets the shipment boost: uniformly random among groups with distinct > 0.
 --- Candidates are built in TraderCustomizer's group order, so the choice is deterministic for a given roll.
 --- Ammo groups (ammo_basic, ammo_ap, ammo_special) are candidates like any other group.
+--- Candidacy counts the listed and unlisted stock of active groups (trim_context.candidate_groups).
+--- The repair kits group ("repair") is a candidate; the tools group ("repair_tools") is never a candidate.
 --- Public: trader_customizer_events.pick_shipment_group can be monkey-patched from a separate
 --- script to change how shipments pick groups.
 ---@param trim_context TraderCustomizerTrimContext Pre-trim context passed to before_trim_modifiers
 ---@return string|nil group_key Picked group key, or nil when no group has items
 function pick_shipment_group(trim_context)
 	local candidate_group_keys = {}
-	local context_groups = trim_context.groups or {}
+	local context_groups = trim_context.candidate_groups or {}
 	local call_succeeded, group_order = pcall(trader_customizer.get_group_order)
 	for _, group_key in ipairs(call_succeeded and type(group_order) == "table" and group_order or {}) do
 		local group_info = context_groups[group_key]
-		if group_info and group_info.distinct > 0 then
+		if group_info and group_info.distinct > 0 and not SHIPMENT_EXCLUDED_GROUP_KEYS[group_key] then
 			candidate_group_keys[#candidate_group_keys + 1] = group_key
 		end
 	end
@@ -228,7 +232,7 @@ local reserved_boosts = {}
 --- raises an error is logged and the other listeners still run.
 ---@param trader_id integer Trader game object id
 ---@param source string "trim" for a normal restock, "reserve" for a pre-rolled restock
----@param trim_context_like TraderCustomizerTrimContext Only groups is read (see pick_shipment_group)
+---@param trim_context_like TraderCustomizerTrimContext Only candidate_groups is read (see pick_shipment_group)
 ---@return nil
 local function notify_shipment_roll_missed(trader_id, source, trim_context_like)
 	local group_key = pick_shipment_group(trim_context_like)
@@ -251,10 +255,10 @@ end
 --- Returns nil and changes nothing when shipments are off, the trader already has a reservation or a
 --- missed roll for this restock, or no group has items. A missed roll returns nil but records the miss.
 --- Public: can be monkey-patched or called from another script, for example:
----   local reserved_group_key = trader_customizer_events.reserve_shipment(trader_id, { trader_id = trader_id, groups = groups }, true)
+---   local reserved_group_key = trader_customizer_events.reserve_shipment(trader_id, { trader_id = trader_id, candidate_groups = candidate_groups }, true)
 --- already_announced: pass true when the caller has already sent the shipment news, so the restock does not send it again.
 ---@param trader_id integer Trader game object id
----@param trim_context_like TraderCustomizerTrimContext Only trader_id and groups are read
+---@param trim_context_like TraderCustomizerTrimContext Only trader_id and candidate_groups are read
 ---@param already_announced boolean|nil True when the caller already sent the shipment news
 ---@return string|nil group_key Reserved group key, or nil when nothing was reserved
 function reserve_shipment(trader_id, trim_context_like, already_announced)
@@ -315,6 +319,14 @@ function force_next_shipment(trader_id, group_key, boost_percent, already_announ
 		end
 	end
 	if not group_key_is_valid then
+		return false
+	end
+	if SHIPMENT_EXCLUDED_GROUP_KEYS[group_key] then
+		trader_customizer_utils.log_line(
+			"~ [TraderCustomizer] events: forced shipment for trader %s refused, group %s is never shipped",
+			tostring(trader_id),
+			tostring(group_key)
+		)
 		return false
 	end
 	if type(boost_percent) ~= "number" then
@@ -397,6 +409,7 @@ local function before_trim_modifier(trim_context)
 	end
 
 	local shipment_groups = nil
+	local keep_all_types_groups = nil
 	local reserved_group_key = reserved_shipments[trader_id]
 	-- a missed roll from reserve_shipment covers this restock; the flag is consumed by this trim either way
 	local restock_already_rolled = rolled_without_shipment[trader_id] == true
@@ -408,13 +421,36 @@ local function before_trim_modifier(trim_context)
 		reserved_boosts[trader_id] = nil
 		local reservation_announced = announced_reservations[trader_id] == true
 		announced_reservations[trader_id] = nil
-		local reserved_group = trim_context.groups and trim_context.groups[reserved_group_key]
-		if settings.shipments_enable and reserved_group and reserved_group.distinct > 0 then
+		local reserved_group = trim_context.candidate_groups and trim_context.candidate_groups[reserved_group_key]
+		local shipment_group_key = nil
+		if settings.shipments_enable then
+			if reserved_group and reserved_group.distinct > 0 then
+				shipment_group_key = reserved_group_key
+			else
+				shipment_group_key = pick_shipment_group(trim_context)
+				if shipment_group_key then
+					trader_customizer_utils.log_line(
+						"~ [TraderCustomizer] events: trader %s reserved shipment for %s has no stock, re-picked %s",
+						tostring(trader_id),
+						tostring(reserved_group_key),
+						tostring(shipment_group_key)
+					)
+				else
+					trader_customizer_utils.log_line(
+						"~ [TraderCustomizer] events: trader %s reserved shipment for %s dropped, no candidate group to re-pick",
+						tostring(trader_id),
+						tostring(reserved_group_key)
+					)
+				end
+			end
+		end
+		if shipment_group_key then
 			local boost_percent = reserved_boost_percent or settings.shipment_boost
-			shipment_groups = { [reserved_group_key] = boost_percent / 100 }
-			pending_shipments[trader_id] = reserved_group_key
+			shipment_groups = { [shipment_group_key] = boost_percent / 100 }
+			keep_all_types_groups = { [shipment_group_key] = true }
+			pending_shipments[trader_id] = shipment_group_key
 			announced_shipments[trader_id] = reservation_announced
-			trace("trader %s: reserved shipment for %s x%.2f", tostring(trader_id), reserved_group_key, boost_percent / 100)
+			trace("trader %s: reserved shipment for %s x%.2f", tostring(trader_id), shipment_group_key, boost_percent / 100)
 		else
 			trace("trader %s: reserved shipment for %s dropped (no items or shipments off)", tostring(trader_id), reserved_group_key)
 		end
@@ -425,6 +461,7 @@ local function before_trim_modifier(trim_context)
 			local picked_group_key = pick_shipment_group(trim_context)
 			if picked_group_key then
 				shipment_groups = { [picked_group_key] = settings.shipment_boost / 100 }
+				keep_all_types_groups = { [picked_group_key] = true }
 				pending_shipments[trader_id] = picked_group_key
 				trace("trader %s: shipment for %s x%.2f", tostring(trader_id), picked_group_key, settings.shipment_boost / 100)
 			end
@@ -436,7 +473,7 @@ local function before_trim_modifier(trim_context)
 	if shortage_global == nil and shipment_groups == nil then
 		return nil
 	end
-	return { global = shortage_global, groups = shipment_groups }
+	return { global = shortage_global, groups = shipment_groups, keep_all_types_groups = keep_all_types_groups }
 end
 
 --- Checks whether after_trim_listener would send the shipment news for this trim, from the current pending,
@@ -460,7 +497,7 @@ local function would_send_shipment_news(trim_result)
 	end
 	local result_groups = trim_result.groups or {}
 	local shipped_group = result_groups[shipment_group_key]
-	return shipped_group ~= nil and shipped_group.copies_kept > 0
+	return shipped_group ~= nil and (shipped_group.copies_kept + shipped_group.listed_kept) > 0
 end
 
 --- After-trim listener: sends shipment news for the trader's pending shipment. Records the trim it sent for,
@@ -552,7 +589,15 @@ local function on_load_state(save_data)
 		if type(saved_state.reserved_shipments) == "table" then
 			for trader_id, group_key in pairs(saved_state.reserved_shipments) do
 				if type(trader_id) == "number" and type(group_key) == "string" then
-					reserved_shipments[trader_id] = group_key
+					if SHIPMENT_EXCLUDED_GROUP_KEYS[group_key] then
+						trader_customizer_utils.log_line(
+							"~ [TraderCustomizer] events: saved shipment reservation of trader %s for %s dropped, group is never shipped",
+							tostring(trader_id),
+							group_key
+						)
+					else
+						reserved_shipments[trader_id] = group_key
+					end
 				end
 			end
 		end

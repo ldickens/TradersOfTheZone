@@ -49,7 +49,7 @@ local MAIN_GENERAL_KEY_SET = { enable = true, debug_mode = true, news_sound = tr
 ---@field restock_notified_for ResupplyTime|nil Resupply time the restock news was already sent for
 ---@field reserved_shipment_announced boolean True when the shipment news for the current restock was sent
 ---@field due_restock_announced boolean True when the poll announced a due restock and the real restock has not happened yet
----@field last_groups table<string, {distinct: integer, copies: integer}>|nil Groups seen at the trader's last trim
+---@field last_groups table<string, {distinct: integer, copies: integer}>|nil Shipment candidate counts (listed and unlisted) seen at the trader's last trim
 
 ---@class TraderContactSettings
 ---@field enable boolean Main mod on/off, read from tc_general (MCM "enable")
@@ -359,12 +359,29 @@ local function reserve_due_shipment(trader_id, contact)
 	if not (events_module and type(events_module.reserve_shipment) == "function") then
 		return false
 	end
-	if not contact.last_groups then
-		trace("trader %s: no groups seen yet, shipment pre-roll skipped", tostring(trader_id))
-		return false
+	local candidate_groups = nil
+	local api_table = trader_customizer
+	if type(api_table) == "table" and type(api_table.count_shipment_candidates) == "function" then
+		local count_succeeded, live_candidate_groups = pcall(api_table.count_shipment_candidates, trader_id)
+		if not count_succeeded then
+			trader_customizer_utils.log_line(
+				"! [TraderCustomizer] alife: live shipment candidate count failed for id %s: %s",
+				tostring(trader_id),
+				tostring(live_candidate_groups)
+			)
+		elseif type(live_candidate_groups) == "table" then
+			candidate_groups = live_candidate_groups
+		end
+	end
+	if not candidate_groups then
+		if not contact.last_groups then
+			trace("trader %s: no groups seen yet, shipment pre-roll skipped", tostring(trader_id))
+			return false
+		end
+		candidate_groups = copy_plain_table(contact.last_groups)
 	end
 	local announce_news = contact.notify_shipment == true
-	local trim_context_like = { trader_id = trader_id, groups = copy_plain_table(contact.last_groups) }
+	local trim_context_like = { trader_id = trader_id, candidate_groups = candidate_groups }
 	local call_succeeded, reserved_group_key = pcall(
 		events_module.reserve_shipment,
 		trader_id,
@@ -468,9 +485,9 @@ local function after_trim_listener(trim_result)
 		return
 	end
 	local seen_groups = {}
-	for group_key, group_result in pairs(trim_result.groups or {}) do
-		if group_result.types_total > 0 then
-			seen_groups[group_key] = { distinct = group_result.types_total, copies = group_result.copies_total }
+	for group_key, candidate_counts in pairs(trim_result.candidate_groups or {}) do
+		if candidate_counts.distinct > 0 then
+			seen_groups[group_key] = { distinct = candidate_counts.distinct, copies = candidate_counts.copies }
 		end
 	end
 	contact.last_groups = seen_groups
